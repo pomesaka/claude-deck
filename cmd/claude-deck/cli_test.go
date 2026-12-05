@@ -38,6 +38,36 @@ func TestParseCLIArgs(t *testing.T) {
 			want:    cliRequest{Op: "new", Dir: "/tmp/repo", NoWorkspace: true},
 		},
 		{
+			name:    "new on the caller's working copy",
+			command: "new",
+			args:    []string{"--rev", "@"},
+			want:    cliRequest{Op: "new", Dir: wd, Rev: "@"},
+		},
+		{
+			name:    "new with dir and rev",
+			command: "new",
+			args:    []string{"--dir", "/tmp/repo", "--rev", "main"},
+			want:    cliRequest{Op: "new", Dir: "/tmp/repo", Rev: "main"},
+		},
+		{
+			name:    "restart a session",
+			command: "restart",
+			args:    []string{"anna-8cc7"},
+			want:    cliRequest{Op: "restart", Target: "anna-8cc7"},
+		},
+		{
+			name:    "restart dry run",
+			command: "restart",
+			args:    []string{"--dry-run", "abc"},
+			want:    cliRequest{Op: "restart", Target: "abc", DryRun: true},
+		},
+		{
+			name:    "restart after the turn (the detached worker)",
+			command: "restart",
+			args:    []string{"--after-turn", "abc"},
+			want:    cliRequest{Op: "restart", Target: "abc", AfterTurn: true},
+		},
+		{
 			name:    "new with a prompt",
 			command: "new",
 			args:    []string{"--prompt", "fix the bug"},
@@ -382,6 +412,14 @@ func TestParseCLIArgsRejectsInvalid(t *testing.T) {
 		{name: "new with positional argument", command: "new", args: []string{"extra"}},
 		{name: "list with positional argument", command: "list", args: []string{"extra"}},
 		{name: "close without target", command: "close"},
+		{name: "new with an empty rev", command: "new", args: []string{"--rev", ""}},
+		{name: "new with a blank rev", command: "new", args: []string{"--rev", "  "}},
+		{name: "new with --rev and no value", command: "new", args: []string{"--rev"}},
+		{name: "new with rev and no workspace", command: "new", args: []string{"--rev", "x", "--no-workspace"}},
+		{name: "restart without target", command: "restart"},
+		{name: "restart with two targets", command: "restart", args: []string{"a", "b"}},
+		{name: "restart with an empty target", command: "restart", args: []string{""}},
+		{name: "restart after the turn as a dry run", command: "restart", args: []string{"--after-turn", "--dry-run", "a"}},
 		{name: "alias without alias", command: "alias", args: []string{"--session", "abc"}},
 		{name: "alias with two aliases", command: "alias", args: []string{"--session", "abc", "a", "b"}},
 		{name: "alias without session", command: "alias", args: []string{"review"}},
@@ -519,6 +557,27 @@ func TestParseSince(t *testing.T) {
 		t.Run(tt.in, func(t *testing.T) {
 			if got, err := parseSince(tt.in, now); err != nil || !got.Equal(tt.want) {
 				t.Errorf("parseSince(%q) = (%v, %v), want %v", tt.in, got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestRestartResult(t *testing.T) {
+	tests := []struct {
+		name   string
+		timing session.RestartTiming
+		dryRun bool
+		want   string
+	}{
+		{"another session restarts now", session.RestartNow, false, resultRestarted},
+		{"this session is scheduled after its turn, never stopped now", session.RestartAfterTurn, false, resultScheduled},
+		{"a dry run stops nothing", session.RestartNow, true, resultDryRun},
+		{"a dry run on this session schedules nothing", session.RestartAfterTurn, true, resultDryRun},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := restartResult(tt.timing, tt.dryRun); got != tt.want {
+				t.Errorf("restartResult(%s, %v) = %q, want %q", tt.timing, tt.dryRun, got, tt.want)
 			}
 		})
 	}

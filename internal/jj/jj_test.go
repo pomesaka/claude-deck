@@ -1,9 +1,11 @@
 package jj
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,21 +39,25 @@ func fakeJJ(t *testing.T, failing ...string) (command, logPath string) {
 func TestCreateWorkspaceAt_LeftoverAfterFailure(t *testing.T) {
 	tests := []struct {
 		name       string
+		baseRev    string
 		failing    []string
 		wantErr    bool
 		wantDir    bool
 		wantForget bool
+		wantNew    string // the jj new that starts the workspace
 	}{
-		{name: "success keeps the workspace", wantDir: true},
-		{name: "a failure after the add removes the workspace", failing: []string{"new trunk()"}, wantErr: true, wantForget: true},
+		{name: "success keeps the workspace", wantDir: true, wantNew: "new trunk()"},
+		{name: "a failure after the add removes the workspace", failing: []string{"new trunk()"}, wantErr: true, wantForget: true, wantNew: "new trunk()"},
 		{name: "a failed add forgets nothing", failing: []string{"workspace add"}, wantErr: true},
+		{name: "a base revision starts the workspace on it", baseRev: "abc", wantDir: true, wantNew: "new abc"},
+		{name: "a failed base revision does not fall back to trunk()", baseRev: "abc", failing: []string{"new abc"}, wantErr: true, wantForget: true, wantNew: "new abc"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			command, logPath := fakeJJ(t, tt.failing...)
 			wsPath := filepath.Join(t.TempDir(), "ws")
 
-			err := (&Runner{Command: command}).CreateWorkspaceAt(t.TempDir(), "ws", wsPath, WorkspaceOptions{})
+			err := (&Runner{Command: command}).CreateWorkspaceAt(t.TempDir(), "ws", wsPath, WorkspaceOptions{BaseRev: tt.baseRev})
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("CreateWorkspaceAt error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -62,7 +68,99 @@ func TestCreateWorkspaceAt_LeftoverAfterFailure(t *testing.T) {
 			if got := strings.Contains(string(calls), "workspace forget"); got != tt.wantForget {
 				t.Errorf("workspace forget called = %v, want %v; calls:\n%s", got, tt.wantForget, calls)
 			}
+			var news, want []string
+			for _, c := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+				if strings.HasPrefix(c, "new ") {
+					news = append(news, c)
+				}
+			}
+			if tt.wantNew != "" {
+				want = []string{tt.wantNew}
+			}
+			if !slices.Equal(news, want) {
+				t.Errorf("jj new calls = %q, want %q", news, want)
+			}
 		})
+	}
+}
+
+// ResolveRevision reads the revision in the directory given, so @ is that
+// workspace's working copy, and takes only a revset naming one revision that
+// is no workspace's working copy.
+func TestResolveRevision(t *testing.T) {
+	repoPath, wsPaths := realJJRepo(t, "w1")
+	if err := os.WriteFile(filepath.Join(wsPaths["w1"], "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runJJ(t, wsPaths["w1"], "commit", "-m", "w1's change")
+	commitOf := func(dir, rev string) string {
+		return strings.TrimSpace(runJJ(t, dir, "log", "--no-graph", "-r", rev, "-T", "commit_id"))
+	}
+	tests := []struct {
+		name    string
+		dir     string
+		rev     string
+		want    string
+		wantErr error
+	}{
+		{name: "@- is the parent of the directory's working copy", dir: wsPaths["w1"], rev: "@-", want: commitOf(wsPaths["w1"], "@-")},
+		{name: "a bookmark-less change by its description", dir: repoPath, rev: `description(substring:"w1's change")`, want: commitOf(wsPaths["w1"], "@-")},
+		{name: "@ is a working copy", dir: wsPaths["w1"], rev: "@", wantErr: ErrRevisionWorkingCopy},
+		{name: "another workspace's working copy", dir: repoPath, rev: "w1@", wantErr: ErrRevisionWorkingCopy},
+		{name: "a revset naming two revisions", dir: repoPath, rev: "root() | w1@-", wantErr: ErrRevisionNotSingle},
+		{name: "a revset naming none", dir: repoPath, rev: "none()", wantErr: ErrRevisionNotSingle},
+		{name: "a revision that does not exist", dir: repoPath, rev: "nosuchbookmark", wantErr: errJJFailed},
+		{name: "a directory outside any repository", dir: t.TempDir(), rev: "@-", wantErr: errJJFailed},
+	}
+	if commitOf(wsPaths["w1"], "@-") == commitOf(repoPath, "@-") {
+		t.Fatal("the workspaces share @-; the test cannot tell them apart")
+	}
+	r := &Runner{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := r.ResolveRevision(tt.dir, tt.rev)
+			switch {
+			case tt.wantErr == nil && err != nil, tt.wantErr != nil && err == nil:
+				t.Fatalf("ResolveRevision error = %v, want %v", err, tt.wantErr)
+			case tt.wantErr != nil && tt.wantErr != errJJFailed && !errors.Is(err, tt.wantErr):
+				t.Fatalf("ResolveRevision error = %v, want %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("ResolveRevision = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// errJJFailed is a wanted error that jj reports itself.
+var errJJFailed = errors.New("jj failed")
+
+// A workspace made on a base revision has an empty @ whose parent is that revision.
+func TestCreateWorkspaceAt_BaseRev(t *testing.T) {
+	repoPath, wsPaths := realJJRepo(t, "w1")
+	if err := os.WriteFile(filepath.Join(wsPaths["w1"], "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runJJ(t, wsPaths["w1"], "commit", "-m", "base")
+	r := &Runner{}
+	base, err := r.ResolveRevision(wsPaths["w1"], "@-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsPath := filepath.Join(filepath.Dir(wsPaths["w1"]), "new")
+
+	if err := r.CreateWorkspaceAt(repoPath, "new", wsPath, WorkspaceOptions{BaseRev: base}); err != nil {
+		t.Fatalf("CreateWorkspaceAt: %v", err)
+	}
+
+	if got := strings.TrimSpace(runJJ(t, wsPath, "log", "--no-graph", "-r", "@-", "-T", "commit_id")); got != base {
+		t.Errorf("@- = %s, want the base %s", got, base)
+	}
+	if got := strings.TrimSpace(runJJ(t, wsPath, "log", "--no-graph", "-r", "@", "-T", "empty")); got != "true" {
+		t.Errorf("@ empty = %s, want true", got)
+	}
+	if _, err := os.Stat(filepath.Join(wsPath, "f.txt")); err != nil {
+		t.Errorf("the base's file is not in the workspace: %v", err)
 	}
 }
 

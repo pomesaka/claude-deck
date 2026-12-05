@@ -108,6 +108,10 @@ User 'r' キー or Enter / Manager.ResumeSession(ctx, sessionID)
     6. store.Update(PID)
 ```
 
+### 起動し直し（restart）
+
+`claude-deck restart`（`Manager.Restart`）は、再開する会話にメッセージがあるかを先に確かめてから、close と同じ排他でプロセスを止め（ワークスペースは消さない）、上の再開フローを続けて流す。自分のセッションに打つと、打った CLI はそのウィンドウの中で動いていて、止めるとウィンドウごと落ちる。そこで `restart --after-turn` を `setsid` で端末から切り離して起動し、すぐ返る。切り離したプロセスは store の Status を読み、ターンが終わる（`idle` か `waiting_action`）のを待ってから、入力欄を見直して起動し直す。結果は `{DataDir}/restart.log` に書く。
+
 ## TUI アーキテクチャ
 
 ### 画面の構成

@@ -17,13 +17,16 @@ type Runner struct {
 	Command string // jj executable path; defaults to "jj" if empty
 }
 
-// WorkspaceOptions configures revision-restoration behavior for CreateWorkspaceAt.
-// AtRev and ParentRev are empty when creating a new session (trunk() is used).
-// On resume they carry the change_ids captured at Kill time.
+// WorkspaceOptions configures which revision CreateWorkspaceAt starts the workspace on.
+// AtRev and ParentRev are empty when creating a new session; on resume they
+// carry the change_ids captured at Kill time.
 type WorkspaceOptions struct {
 	ExtraSymlinks []string // repo-relative paths to symlink into the workspace
 	AtRev         string   // change_id of @ at kill time; jj edit attempts direct restore
 	ParentRev     string   // change_id of @- at kill time; fallback when AtRev is abandoned
+	// BaseRev is the revision a new workspace starts on (jj new BaseRev), or ""
+	// for trunk(). Unlike trunk(), a failure is an error, not a fallback.
+	BaseRev string
 }
 
 func (r *Runner) command() string {
@@ -55,9 +58,10 @@ func (r *Runner) run(dir string, args ...string) ([]byte, error) {
 //     Falls through on failure (AtRev was abandoned by workspace forget).
 //  2. opts.ParentRev non-empty: try jj new <ParentRev> (last committed state).
 //     Falls through on failure.
-//  3. jj new trunk() as final fallback.
+//  3. jj new opts.BaseRev when set, failing without a fallback; otherwise
+//     jj new trunk() as final fallback.
 //
-// For new/fork sessions pass zero-value WorkspaceOptions (trunk() is used).
+// For new/fork sessions leave AtRev and ParentRev empty.
 func (r *Runner) CreateWorkspaceAt(repoPath, name, wsPath string, opts WorkspaceOptions) error {
 	debuglog.Printf("[jj.CreateWorkspaceAt] repoPath=%q name=%q wsPath=%q", repoPath, name, wsPath)
 	if err := os.MkdirAll(filepath.Dir(wsPath), 0o755); err != nil {
@@ -138,6 +142,16 @@ func (r *Runner) setUpWorkspace(repoPath, wsPath string, opts WorkspaceOptions) 
 		}
 	}
 
+	// WHY NOT 失敗したら trunk() に落とす: 依頼した側は BaseRev の上で始まったと思い込み、
+	// 別の土台で作業が進む。
+	if opts.BaseRev != "" {
+		if out, err := r.run(wsPath, "new", opts.BaseRev); err != nil {
+			return fmt.Errorf("jj new %s: %s: %w", opts.BaseRev, strings.TrimSpace(string(out)), err)
+		}
+		debuglog.Printf("[jj.CreateWorkspaceAt] jj new %s done", opts.BaseRev)
+		return nil
+	}
+
 	// 最終 fallback: trunk() から新規 revision を作成。
 	// WHY: リモートの無いリポジトリでは trunk() が root() になり、ファイルの無いワークスペースができる
 	// （jj 0.37.0、2026-11に確認）。エージェントはそこで中身が見つからず、元のリポジトリを読みに行く。
@@ -202,6 +216,40 @@ func (r *Runner) GetWorkspaceRevisions(wsPath string) (atRev, parentRev string, 
 	}
 
 	return strings.TrimSpace(string(atOut)), strings.TrimSpace(string(parentOut)), nil
+}
+
+// Why ResolveRevision refuses a revision as the base of a new workspace.
+var (
+	ErrRevisionNotSingle   = errors.New("the revision must name exactly one revision")
+	ErrRevisionWorkingCopy = errors.New("the revision is a workspace's working copy; jj commit there first and pass its parent (@-)")
+)
+
+// ResolveRevision returns the commit ID of the one revision rev names, read
+// in dir ("@" is dir's working copy), to start a new workspace on. A working
+// copy of any workspace is refused (ErrRevisionWorkingCopy).
+// WHY 打った側で解決する: 新しいワークスペースの中では @ がそのワークスペースの空の change になり、
+// 依頼した側の @ を指せない。
+// WHY 作業コピーを断る: 作業コピーは snapshot のたびに書き換わり、jj はその子孫を新しい commit の上へ移す。
+// 上に作ったワークスペースは、打った側がファイルを変えるたびに stale になり、相手が
+// jj workspace update-stale を打つまで jj が使えない（jj 0.37.0 で確かめた）。
+func (r *Runner) ResolveRevision(dir, rev string) (string, error) {
+	out, err := r.run(dir, "log", "--no-graph", "--color=never", "-r", rev, "-T", `commit_id ++ "\t" ++ working_copies ++ "\n"`)
+	if err != nil {
+		return "", fmt.Errorf("jj log -r %s: %s: %w", rev, strings.TrimSpace(string(out)), err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 1 || lines[0] == "" {
+		n := len(lines)
+		if lines[0] == "" {
+			n = 0
+		}
+		return "", fmt.Errorf("%w: %q names %d", ErrRevisionNotSingle, rev, n)
+	}
+	id, workspaces, _ := strings.Cut(lines[0], "\t")
+	if strings.TrimSpace(workspaces) != "" {
+		return "", fmt.Errorf("%w: %q is %s", ErrRevisionWorkingCopy, rev, strings.TrimSpace(workspaces))
+	}
+	return id, nil
 }
 
 // GetNearestBookmark returns the local bookmark name of the closest ancestor

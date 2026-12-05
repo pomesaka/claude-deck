@@ -127,17 +127,8 @@ func SendTo(runner *tmux.Runner, s Snapshot, self DeckSessionID, text string, dr
 // sendChecked types text, which CheckSendText has accepted, into s when check
 // accepts its input box.
 func sendChecked(runner *tmux.Runner, s Snapshot, check func(InputBox) error, text string, dryRun bool) (bool, error) {
-	// 自分と状態は画面を読まずに決まるので、先に見る。
-	if err := check(InputBox{Found: true}); err != nil {
-		return false, err
-	}
 	b := newTmuxBackend(runner)
-	screen, err := b.Screen(s.ID)
-	if err != nil {
-		return false, fmt.Errorf("reading the screen of %s: %w", s.ID, err)
-	}
-	typed, found := claudecode.TypedText(screen)
-	if err := check(InputBox{Found: found, Typed: typed}); err != nil {
+	if err := checkOnScreen(b, s, check); err != nil {
 		return false, err
 	}
 	if dryRun {
@@ -147,6 +138,20 @@ func sendChecked(runner *tmux.Runner, s Snapshot, check func(InputBox) error, te
 		return false, fmt.Errorf("typing into %s: %w", s.ID, err)
 	}
 	return true, nil
+}
+
+// checkOnScreen runs check on the input box of s's screen.
+func checkOnScreen(b *tmuxBackend, s Snapshot, check func(InputBox) error) error {
+	// 自分と状態は画面を読まずに決まるので、先に見る。
+	if err := check(InputBox{Found: true}); err != nil {
+		return err
+	}
+	screen, err := b.Screen(s.ID)
+	if err != nil {
+		return fmt.Errorf("reading the screen of %s: %w", s.ID, err)
+	}
+	typed, found := claudecode.TypedText(screen)
+	return check(InputBox{Found: found, Typed: typed})
 }
 
 // SendStored is SendTo for the deck session key names in the store (an ID, or

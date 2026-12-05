@@ -108,11 +108,12 @@ CLI を変えたら、同梱のスキル `deck-status:claude-deck`（`deckmod/sk
 
 | コマンド | 対応するキー |
 |------|------|
-| `claude-deck new [--dir DIR] [--no-workspace] [--prompt TEXT\|-]` | `n`（`--no-workspace` は C-Enter）。`--prompt` で最初の指示を渡す（TUI には無い） |
+| `claude-deck new [--dir DIR] [--no-workspace \| --rev REV] [--prompt TEXT\|-]` | `n`（`--no-workspace` は C-Enter）。`--prompt` で最初の指示を、`--rev` でワークスペースの土台（打ったディレクトリで読む。既定は `trunk()`）を渡す（どちらも TUI には無い） |
 | `claude-deck fork [--session ID\|NAME] [--prompt TEXT\|-]` | `f`。`--session` を省くと自分のセッション（`$CLAUDE_DECK_SESSION_ID`）。`--prompt` で最初の指示を渡す（TUI には無い） |
 | `claude-deck list [--alias TEXT] [--repo TEXT] [--only ID\|NAME,...]` | 一覧表示。`session_chain` と `forked_from` で `/clear` とフォークの系譜も返す。`--alias` はエイリアスの部分一致、`--repo` はリポジトリの名前（`repo_path` の末尾）の部分一致、`--only` は ID か名前の完全一致で絞る。付けた条件のどれにも当たるもの（`broadcast` と同じ関数） |
 | `claude-deck tree` | なし。Claude Code のセッションを `/clear` とフォークの親子関係でたどった木を、テキストで出す（[用語集](docs/00-glossary.md) の ForkedFrom） |
 | `claude-deck close <ID\|NAME>` | `x` |
+| `claude-deck restart [--dry-run] <ID\|NAME>` | なし（`x` の後の `r` に近いが、ワークスペースを残す）。プロセスを止めて同じ会話を再開する。判定は `send` と同じ（`session.CheckRestart`）で、自分のセッションは切り離したプロセスがターンの終わりを待ってから起動し直す |
 | `claude-deck reload [--dry-run]` | なし。動いている TUI に、自分のバイナリ（起動したパスのリンクをたどった先）で起動し直すよう頼む。TUI は新しいバイナリの `version` が動くのを確かめてから exec し、カーソルの位置と Ghostty の右ペインを引き継ぐ。動かないとき、操作やダイアログの途中のとき、TUI が動いていないときは、起動し直さずに 0 以外で終わる。取り決めは [docs/architecture.md](docs/architecture.md#tui-の起動し直しreload) |
 | `claude-deck sent [--since TIME]` | なし。claude-deck が利用者の代わりに打った文（`--prompt`、`send`、`broadcast`。スラッシュコマンドは除く）の記録を返す。文は持たず SHA-256 だけを持ち、会話の記録の user の行と照らして、利用者が打った文と見分ける |
 | `claude-deck version` | なし。ビルドの revision を JSON で出す。reload がバイナリの確かめに使う |

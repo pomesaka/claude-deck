@@ -131,6 +131,7 @@ Every command prints JSON and works without the TUI running, from any shell or a
 ```bash
 claude-deck new --dir ~/src/api --prompt "Add retries to the HTTP client"   # start a session on a task
 echo "$long_task" | claude-deck new --prompt -    # or read the task from stdin
+claude-deck new --rev @- --prompt "Review my change"   # start the workspace on a revision (here, what you just committed) instead of trunk()
 claude-deck fork --prompt "Measure the cold start"   # fork this session's conversation into a new one
 claude-deck list                    # every session, in the order of the list (an array)
 claude-deck list --alias invoice    # only sessions whose label contains "invoice"
@@ -141,6 +142,7 @@ claude-deck send --self -p /reload-plugins    # into this session, mid-turn too:
 claude-deck broadcast -p /reload-plugins --repo api   # the same, into every live session that passes the filters of list
 claude-deck clear --id maika-7c78   # send -p /clear
 claude-deck close maika-7c78        # stop it and remove its workspace (ID or name)
+claude-deck restart maika-7c78      # stop its process and resume the same conversation, keeping the workspace (after updating Claude Code); this session restarts once its turn ends
 claude-deck reload                  # after a build, start the running TUI again from it; sessions keep running
 claude-deck sent --since 24h        # the texts claude-deck typed for you (--prompt, send, broadcast)
 ```

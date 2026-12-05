@@ -30,6 +30,8 @@ type cliRequest struct {
 	Op          string
 	Dir         string // new
 	NoWorkspace bool   // new
+	// Rev is new --rev: the revset the new workspace starts on, read in Dir; "" for trunk().
+	Rev string
 	// Prompt is the first instruction given to the new session's agent, or "".
 	Prompt string // new, fork
 	Target string // close, alias, fork, send
@@ -40,6 +42,8 @@ type cliRequest struct {
 	Text string
 	// Self is send --self: type into the session this command runs in.
 	Self bool
+	// AfterTurn is restart --after-turn: wait for the turn to end, then restart.
+	AfterTurn bool
 	// Since is the earliest time `sent` lists.
 	Since  time.Time
 	DryRun bool // gc, send, broadcast
@@ -82,6 +86,7 @@ var cliCommands = map[string]cliParser{
 	"list":      ignoreStdin(parseListArgs),
 	"tree":      ignoreStdin(parseTreeArgs),
 	"close":     ignoreStdin(parseCloseArgs),
+	"restart":   ignoreStdin(parseRestartArgs),
 	"alias":     ignoreStdin(parseAliasArgs),
 	"gc":        ignoreStdin(parseGCArgs),
 	"project":   ignoreStdin(parseProjectArgs),
@@ -280,7 +285,7 @@ func runCLI(name string, args []string) error {
 		return printJSON(infoFromGCReport(report))
 	}
 
-	// new / fork / close start or stop processes, which needs tmux.
+	// new / fork / close / restart start or stop processes, which needs tmux.
 	ctx := context.Background()
 	mgr := session.NewManager(ctx, st, mcfg)
 	mgr.Reload()
@@ -288,11 +293,23 @@ func runCLI(name string, args []string) error {
 	switch req.Op {
 	case "new":
 		repoPath, workingDir, isJJ := session.ResolveLaunchDir(req.Dir)
-		withWorkspace := !req.NoWorkspace
-		if withWorkspace && !isJJ {
-			return fmt.Errorf("%s is not a jj repository, so no workspace can be made (use --no-workspace to run in place)", req.Dir)
+		var ws *session.NewWorkspace
+		if !req.NoWorkspace {
+			if !isJJ {
+				return fmt.Errorf("%s is not a jj repository, so no workspace can be made (use --no-workspace to run in place)", req.Dir)
+			}
+			ws = &session.NewWorkspace{}
+			if req.Rev != "" {
+				// WHY Dir で解決する: Dir はワークスペースのままで、--rev @- が打った側の @- を指す。
+				// repoPath に直すと本体の作業コピーの @- になる。
+				id, err := (&jj.Runner{Command: cfg.Commands.JJ}).ResolveRevision(req.Dir, req.Rev)
+				if err != nil {
+					return fmt.Errorf("new --rev: %w", err)
+				}
+				ws.BaseRev = id
+			}
 		}
-		sess, err := mgr.CreateSession(ctx, repoPath, workingDir, withWorkspace, req.Prompt)
+		sess, err := mgr.CreateSession(ctx, repoPath, workingDir, ws, req.Prompt)
 		if err != nil {
 			return err
 		}
@@ -313,6 +330,9 @@ func runCLI(name string, args []string) error {
 			noteSent(st, sess.Snapshot(), session.SentByFork, req.Prompt)
 		}
 		return printJSON(infoWithHints(sess.Snapshot()))
+	case "restart":
+		runner := &tmux.Runner{Command: cfg.Tmux.Command, SessionName: cfg.Tmux.SessionName}
+		return runRestart(ctx, req, mgr, st, runner, cfg.DataDir)
 	case "close":
 		sess, err := mgr.FindSession(req.Target)
 		if err != nil {
@@ -336,12 +356,14 @@ func runCLI(name string, args []string) error {
 func parseNewArgs(args []string, stdin io.Reader) (cliRequest, error) {
 	fs := flag.NewFlagSet("new", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: claude-deck new [--dir DIR] [--no-workspace] [--prompt TEXT|-]")
+		fmt.Fprintln(fs.Output(), "Usage: claude-deck new [--dir DIR] [--no-workspace | --rev REV] [--prompt TEXT|-]")
 		fmt.Fprintln(fs.Output(), "Creates a session as n does in the TUI and prints it as JSON. The TUI need not be running.")
 		fs.PrintDefaults()
 	}
 	dir := fs.String("dir", "", "directory to start the session in (default: current directory); inside a jj workspace it resolves to the same place in the main repository")
 	noWorkspace := fs.Bool("no-workspace", false, "run in the directory without a jj workspace (C-Enter in the TUI)")
+	var rev optionalString
+	fs.Var(&rev, "rev", "jj revision the new workspace starts on, as jj new REV (default: trunk()); read in DIR, so @- is the parent of DIR's working copy; a working copy is refused")
 	var prompt optionalString
 	fs.Var(&prompt, "prompt", "first instruction for the session's agent; - reads it from stdin")
 	if err := fs.Parse(args); err != nil {
@@ -349,6 +371,12 @@ func parseNewArgs(args []string, stdin io.Reader) (cliRequest, error) {
 	}
 	if fs.NArg() > 0 {
 		return cliRequest{}, fmt.Errorf("new: unexpected arguments: %v", fs.Args())
+	}
+	if rev.set && *noWorkspace {
+		return cliRequest{}, fmt.Errorf("new: --rev needs a workspace, so it cannot go with --no-workspace")
+	}
+	if rev.set && strings.TrimSpace(rev.value) == "" {
+		return cliRequest{}, fmt.Errorf("new: --rev is empty")
 	}
 	absDir, err := resolveDir(*dir)
 	if err != nil {
@@ -358,7 +386,7 @@ func parseNewArgs(args []string, stdin io.Reader) (cliRequest, error) {
 	if err != nil {
 		return cliRequest{}, err
 	}
-	return cliRequest{Op: "new", Dir: absDir, NoWorkspace: *noWorkspace, Prompt: text}, nil
+	return cliRequest{Op: "new", Dir: absDir, NoWorkspace: *noWorkspace, Rev: rev.value, Prompt: text}, nil
 }
 
 func parseForkArgs(args []string, stdin io.Reader) (cliRequest, error) {

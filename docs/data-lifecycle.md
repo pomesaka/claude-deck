@@ -13,6 +13,7 @@ claude-deck が読み書き・作成・削除する外部データの一覧と�
 | `{DataDir}/plugin/` | deck-status プラグイン（バイナリから書き出す） | claude-deck |
 | `{DataDir}/deck.db` の `sent_texts` | claude-deck が利用者の代わりに打った文の記録（セッション、時刻、送り元、文の SHA-256）。届けたときだけ書く。消さない。セッションの行が prune で消えても、会話の記録は残るので、見分けるための行も残す | CLI の `new` と `fork` の `--prompt`、`send`、`broadcast`（スラッシュコマンドは除く）。最初の指示の行は、SessionStart の hook が Claude Code のセッション ID を埋める |
 | `{DataDir}/tui.lock` | 動いている TUI の pid と起動したパス。TUI が動いている間 flock を持ち、`claude-deck reload` はこれで TUI を見つける。消さない（ロックが外れていれば、残った中身は読まない） | TUI |
+| `{DataDir}/restart.log` | 自分のセッションへの `claude-deck restart` が、ターンの終わりを待つ裏のプロセスから書く、結果の 1 行（起動し直したか、しなかった理由）。追記するだけで消さない | CLI の `restart` |
 | `{DataDir}/rate-limits.json` | アカウントのレート制限（5 時間枠と 7 日枠）。セッションが報告するたびに上書きする | claude-deck |
 | `~/.local/share/claude-deck/debug.log` | デバッグログ。`CLAUDE_DECK_DEBUG` を設定したときだけ書く。値が `1` か `true` ならこのパス（`XDG_DATA_HOME` があればその下。`data_dir` には従わない）、それ以外ならその値のパスに書く | claude-deck |
 | `~/.claude/projects/<project>/<uuid>.jsonl` | 会話履歴 | **Claude Code**（deck は読み取り専用） |
@@ -46,6 +47,8 @@ deck.db                                                  # セッションの行
 ~/.claude.json                                           # projects[<ワークスペース>] を trust 済みにする（Claude のみ）
 ~/.claude/projects/.../<uuid>.jsonl                      # Claude Code が起動時に作成
 ```
+
+`claude-deck new --rev REV` では、`jj new trunk()` の代わりに `jj new <REV の commit ID>` で始める。REV は打ったディレクトリの jj で 1 つの commit ID に読み、読めないときと、どこかのワークスペースの作業コピーのときは、ワークスペースを作らない。`jj new` が失敗したときは `trunk()` に落とさず、作りかけのワークスペースを消してエラーにする。
 
 trust の登録はワークスペースごとに行う。Claude Code は cwd から git ルートまでしか登録を探さず、`.git` の symlink を持つワークスペースは自分が git ルートになるので、データディレクトリの登録では trust ダイアログを止められない（Claude Code 2.1.295 で確認）。登録はワークスペースを消しても残る。
 
@@ -118,6 +121,10 @@ deck.db の行
 ~/.claude.json の projects[<ワークスペース>]   # r で同じパスに作り直すので残す
 ```
 
+### `claude-deck restart` — プロセスの起動し直し
+
+止め方と時機は [architecture.md の起動し直し](architecture.md#起動し直しrestart)。ワークスペースと `LastJJRevision` / `LastJJParentRevision` は触らず、再開は残ったワークスペースをそのまま使う。再開に失敗したときは、行は Completed のまま、ワークスペースも残り、`r` で再開できる。
+
 ### prune — 上限を超えた終了済みセッションの削除（自動）
 
 利用者の操作ではない。store のセッションが `max_sessions`（既定 30）を超えると、終了済みのうち古いものから消す。TUI の起動時と、セッションを作った直後に動く。消されたセッションは一覧から消え、再開できない。動いているセッションと close 中のセッションは消さない。ピンしたセッションも、終了済みで古ければ消す。
@@ -156,11 +163,11 @@ prune が消しきれなかったものを片付ける。prune の途中でプ�
 ## まとめ
 
 ```
-         n (ws付き)     r (再開)       f (fork)       x (終了)
-         ─────────────  ─────────────  ─────────────  ─────────────
-session  作成           更新           作成           更新 (Status, ws)
-workspace 作成          再作成*        作成           削除
-JSONL    CC が作成      CC が追記      CC が作成      触らない
+         n (ws付き)     r (再開)       f (fork)       x (終了)           restart
+         ─────────────  ─────────────  ─────────────  ─────────────      ─────────────
+session  作成           更新           作成           更新 (Status, ws)  更新 (Status, PID)
+workspace 作成          再作成*        作成           削除               触らない
+JSONL    CC が作成      CC が追記      CC が作成      触らない           CC が追記
 
 * ワークスペースが削除済みの場合のみ再作成
 ```

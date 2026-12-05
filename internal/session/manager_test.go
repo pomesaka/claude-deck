@@ -24,6 +24,8 @@ type fakeBackend struct {
 	windows map[DeckSessionID]int
 	nextPID int
 	started []ProcessStartOpts
+	// startErr, when set, fails every StartProcess from then on.
+	startErr error
 }
 
 func newFakeBackend() *fakeBackend {
@@ -33,6 +35,9 @@ func newFakeBackend() *fakeBackend {
 func (b *fakeBackend) StartProcess(id DeckSessionID, opts ProcessStartOpts) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.startErr != nil {
+		return 0, b.startErr
+	}
 	b.nextPID++
 	b.windows[id] = b.nextPID
 	b.started = append(b.started, opts)
@@ -126,7 +131,7 @@ func mustGet(t *testing.T, st *store.Store, id DeckSessionID) store.Record {
 func createPlainSession(t *testing.T, m *Manager) *Session {
 	t.Helper()
 	dir := t.TempDir()
-	sess, err := m.CreateSession(context.Background(), dir, dir, false, "")
+	sess, err := m.CreateSession(context.Background(), dir, dir, nil, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -142,7 +147,7 @@ func TestStartSession_PassesPrompt(t *testing.T) {
 	}{
 		{"create", func(t *testing.T, m *Manager, prompt string) (*Session, error) {
 			dir := t.TempDir()
-			return m.CreateSession(context.Background(), dir, dir, false, prompt)
+			return m.CreateSession(context.Background(), dir, dir, nil, prompt)
 		}},
 		{"fork", func(t *testing.T, m *Manager, prompt string) (*Session, error) {
 			useFakeJJ(t, m, false)
@@ -189,7 +194,7 @@ func TestStartSession_PassesResourceAttributes(t *testing.T) {
 	}{
 		{"create", func(t *testing.T, m *Manager) (*Session, error) {
 			dir := t.TempDir()
-			return m.CreateSession(context.Background(), dir, dir, false, "")
+			return m.CreateSession(context.Background(), dir, dir, nil, "")
 		}},
 		{"fork", func(t *testing.T, m *Manager) (*Session, error) {
 			useFakeJJ(t, m, false)
@@ -285,7 +290,7 @@ func TestCreateSession_MissingWorkDir(t *testing.T) {
 	repo := t.TempDir()
 	missing := filepath.Join(repo, "not-there")
 
-	if _, err := m.CreateSession(context.Background(), repo, missing, false, ""); err == nil {
+	if _, err := m.CreateSession(context.Background(), repo, missing, nil, ""); err == nil {
 		t.Fatal("CreateSession in a missing directory succeeded")
 	}
 	if len(be.started) != 0 {
@@ -518,6 +523,153 @@ func TestResumeSession_ReusesWorkspaceKeptByClose(t *testing.T) {
 		}
 	}
 }
+
+// Restart stops the process and resumes the newest conversation in the same
+// workspace, which it neither removes nor makes again. It refuses as close
+// does, and leaves the session finished with its workspace when resume fails.
+func TestRestart(t *testing.T) {
+	tests := []struct {
+		name string
+		// othersClosing is another process having begun to close the session.
+		othersClosing bool
+		// noTranscript leaves the conversations without a message to resume.
+		noTranscript bool
+		startErr     error
+		wantErr      error
+		wantStatus   Status
+		wantAlive    bool
+	}{
+		{name: "resumes the newest conversation in the kept workspace", wantStatus: StatusIdle, wantAlive: true},
+		{name: "refused while another process closes", othersClosing: true, wantErr: ErrClosing, wantStatus: StatusIdle, wantAlive: true},
+		{name: "refused before stopping when no conversation has a message", noTranscript: true, wantErr: ErrNoConversation, wantStatus: StatusIdle, wantAlive: true},
+		{name: "a failed resume leaves it finished", startErr: errors.New("tmux is gone"), wantErr: errAny, wantStatus: StatusCompleted},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, be := newTestManager(t)
+			jjCalls := useFakeJJ(t, m, false)
+			// claude-2 holds a message: a /clear with none is dropped when the process ends (applyExited).
+			projects := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(projects, "p"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if !tt.noTranscript {
+				if err := os.WriteFile(filepath.Join(projects, "p", "claude-2.jsonl"), []byte(`{"type":"user"}`+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m.usage = usage.NewReader(projects)
+			sess := createPlainSession(t, m)
+			for _, step := range []struct{ id, source string }{{"claude-1", SourceStartup}, {"claude-2", SourceClear}} {
+				if err := RecordSessionStart(m.store, sess.ID, ClaudeSessionID(step.id), step.source); err != nil {
+					t.Fatalf("RecordSessionStart: %v", err)
+				}
+			}
+			r := mustGet(t, m.store, sess.ID)
+			wsRoot := m.ws().root(r.RepoPath, "ws")
+			if err := os.MkdirAll(wsRoot, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.store.Update(string(sess.ID), func(r *store.Record) error {
+				r.Name = "ws"
+				r.Isolation = store.IsolationWorkspace
+				r.WorkspaceName = "ws"
+				r.WorkspacePath = wsRoot
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tt.othersClosing {
+				if _, err := otherProcess(t, m).Update(string(sess.ID), func(r *store.Record) error {
+					return beginClose(r, time.Now())
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m.Reload()
+			startsBefore := len(be.started)
+			be.startErr = tt.startErr
+
+			err := m.Restart(context.Background(), sess.ID)
+
+			switch {
+			case tt.wantErr == nil && err != nil:
+				t.Fatalf("Restart: %v", err)
+			case tt.wantErr == errAny && err == nil, tt.wantErr != nil && tt.wantErr != errAny && !errors.Is(err, tt.wantErr):
+				t.Fatalf("Restart error = %v, want %v", err, tt.wantErr)
+			}
+			got := mustGet(t, m.store, sess.ID)
+			if got.Status != tt.wantStatus.ID() {
+				t.Errorf("status = %q, want %q", got.Status, tt.wantStatus.ID())
+			}
+			if be.IsActive(sess.ID) != tt.wantAlive {
+				t.Errorf("window alive = %v, want %v", be.IsActive(sess.ID), tt.wantAlive)
+			}
+			if got.WorkspaceName != "ws" || got.WorkspacePath != wsRoot {
+				t.Errorf("workspace = %q %q, want it kept at %q", got.WorkspaceName, got.WorkspacePath, wsRoot)
+			}
+			if _, err := os.Stat(wsRoot); err != nil {
+				t.Errorf("workspace directory: %v", err)
+			}
+			for _, c := range jjCalls() {
+				if strings.HasPrefix(c, "workspace forget") || strings.HasPrefix(c, "workspace add") {
+					t.Errorf("restart touched the workspace: %q", c)
+				}
+			}
+			if tt.wantErr != nil {
+				return
+			}
+			if len(be.started) != startsBefore+1 {
+				t.Fatalf("started %d processes, want 1", len(be.started)-startsBefore)
+			}
+			opts := be.started[len(be.started)-1]
+			args := strings.Join(opts.Args, " ")
+			if !strings.Contains(args, "claude-2") || strings.Contains(args, "claude-1") {
+				t.Errorf("resumed with %q, want the newest conversation claude-2", args)
+			}
+			if opts.WorkDir != wsRoot {
+				t.Errorf("resumed in %q, want %q", opts.WorkDir, wsRoot)
+			}
+			if got.PID != be.windows[sess.ID] {
+				t.Errorf("pid = %d, want the new window's %d", got.PID, be.windows[sess.ID])
+			}
+		})
+	}
+}
+
+// A new workspace starts on the base revision given, or on trunk() without one.
+func TestCreateSession_BaseRev(t *testing.T) {
+	tests := []struct {
+		name    string
+		ws      NewWorkspace
+		wantNew string
+	}{
+		{name: "trunk() by default", ws: NewWorkspace{}, wantNew: "new trunk()"},
+		{name: "the base revision given", ws: NewWorkspace{BaseRev: "c0ffee"}, wantNew: "new c0ffee"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, _ := newTestManager(t)
+			jjCalls := useFakeJJ(t, m, false)
+			repo := t.TempDir()
+			if _, err := m.CreateSession(context.Background(), repo, repo, &tt.ws, ""); err != nil {
+				t.Fatalf("CreateSession: %v", err)
+			}
+			var news []string
+			for _, c := range jjCalls() {
+				if strings.HasPrefix(c, "new ") {
+					news = append(news, c)
+				}
+			}
+			if len(news) != 1 || news[0] != tt.wantNew {
+				t.Errorf("jj new calls = %q, want %q", news, tt.wantNew)
+			}
+		})
+	}
+}
+
+// errAny is a wanted error that may be any error.
+var errAny = errors.New("any error")
 
 // Resume makes a removed workspace again from its saved revisions, in the same
 // subproject; a direct session starts in its directory without jj.

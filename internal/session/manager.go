@@ -346,12 +346,20 @@ func (m *Manager) startNewSession(sess *Session, workDir string, spec agentrunti
 	return nil
 }
 
+// NewWorkspace asks CreateSession to run the session in a new jj workspace.
+type NewWorkspace struct {
+	// BaseRev is the revision the workspace starts on (a commit ID, see
+	// jj.Runner.ResolveRevision), or "" for trunk().
+	BaseRev string
+}
+
 // CreateSession creates and starts a new Claude Code session.
 // repoPath は .jj のあるリポジトリルート、workingDir は claude を起動するディレクトリ（サブプロジェクト対応）。
-// withWorkspace が true なら jj workspace を作成して隔離環境で起動する。
+// ws が nil でなければ jj workspace を作成して隔離環境で起動する。nil なら workingDir でそのまま起動する。
 // prompt is the first instruction for the agent, or "" to start it waiting for one.
-func (m *Manager) CreateSession(ctx context.Context, repoPath string, workingDir string, withWorkspace bool, prompt string) (*Session, error) {
-	debuglog.Printf("[CreateSession] repoPath=%q workingDir=%q withWorkspace=%v", repoPath, workingDir, withWorkspace)
+func (m *Manager) CreateSession(ctx context.Context, repoPath string, workingDir string, ws *NewWorkspace, prompt string) (*Session, error) {
+	withWorkspace := ws != nil
+	debuglog.Printf("[CreateSession] repoPath=%q workingDir=%q workspace=%+v", repoPath, workingDir, ws)
 	repoName := filepath.Base(repoPath)
 	sess := NewSession(repoPath, repoName)
 
@@ -362,7 +370,7 @@ func (m *Manager) CreateSession(ctx context.Context, repoPath string, workingDir
 	var actualWorkDir string
 	if withWorkspace {
 		wsName := sess.Name
-		wsPath, err := m.ws().create(repoPath, wsName, jj.WorkspaceOptions{})
+		wsPath, err := m.ws().create(repoPath, wsName, jj.WorkspaceOptions{BaseRev: ws.BaseRev})
 		if err != nil {
 			return nil, fmt.Errorf("creating jj workspace: %w", err)
 		}
@@ -684,11 +692,20 @@ type CloseResult struct {
 // session at once (both would try to remove the same workspace).
 func (m *Manager) Kill(sessionID DeckSessionID) (CloseResult, error) {
 	var res CloseResult
-	err := m.kill(sessionID, &res)
+	err := m.kill(sessionID, &res, removeWorkspace)
 	return res, err
 }
 
-func (m *Manager) kill(sessionID DeckSessionID, res *CloseResult) error {
+// onStop is what kill does with the session's workspace.
+type onStop int
+
+const (
+	removeWorkspace onStop = iota // close: reclaim the disk; resume makes it again
+	keepWorkspace                 // restart: resume goes on in it
+)
+
+// kill stops the session's process and records it exited, doing ws with its workspace.
+func (m *Manager) kill(sessionID DeckSessionID, res *CloseResult, ws onStop) error {
 	rec, err := m.store.Update(string(sessionID), func(r *store.Record) error {
 		return beginClose(r, time.Now())
 	})
@@ -727,7 +744,7 @@ func (m *Manager) kill(sessionID DeckSessionID, res *CloseResult) error {
 	// resume のときに作り直す。
 	var atRev, parentRev string
 	removed := false
-	if isolationFromRecord(rec).HasWorkspace() && rec.RepoPath != "" {
+	if ws == removeWorkspace && isolationFromRecord(rec).HasWorkspace() && rec.RepoPath != "" {
 		atRev, parentRev, removed = m.ws().remove(rec.RepoPath, rec.Name)
 		if !removed {
 			res.WorkspaceKept = m.ws().root(rec.RepoPath, rec.Name)

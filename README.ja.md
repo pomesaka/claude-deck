@@ -48,6 +48,7 @@ jj git push --change maika-7c78@        # そのセッションの作業を新�
 ## よくある質問
 
 - **git だけのリポジトリでも使える？** 使える。`jj git init --colocate` は既存の `.git` の横に jj を足すだけで、git のコマンドはそのまま動く。ワークスペースを作らずにリポジトリで直接動かすなら、`n` で `Enter` の代わりに `Ctrl+Enter` を押す。
+- **Claude Code を更新した後、動いているセッションを新しい版で動かしたい** `claude-deck restart <名前>` を打つ。ワークスペースを残したままプロセスを止め、同じ会話を再開する。セッション自身が自分に打つと、ターンが終わってから起動し直す。
 - **Ghostty は必要？** 不要。別のペインで tmux に attach すればよい。
 - **Codex CLI は？** `runtime.provider = "codex"` で使える。Codex には hook が無いので、状態は実行中と待機中だけになる。
 - **ダッシュボードの文字をコピーしたい** `Shift` を押しながらドラッグする。右ペインだけを矩形で選ぶなら、macOS では `Shift + Option + ドラッグ`。
