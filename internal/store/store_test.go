@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -47,6 +48,7 @@ func TestStore_RoundTrip(t *testing.T) {
 				StartedAt: time.Unix(1_700_000_000, 1), LastActivity: time.Unix(1_700_000_050, 2),
 				ClosingAt: &closing, LaunchingAt: &finished, Pinned: true,
 				ContextTokens: new(120_000), ContextWindow: new(200_000), Compactions: new(2), ActiveAt: &closing,
+				ClaudeArgs: []string{"--mcp-config", "/a b/\"x\",=.json", ""},
 			},
 		},
 		{
@@ -119,14 +121,15 @@ func TestStore_MigratesAddedColumns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if got.Name != "anna-8cc7" || got.ForkedFrom != "" || got.Alias != "" || got.Pinned || got.StatusReason != "" {
-		t.Errorf("old row = %+v, want name anna-8cc7, no ForkedFrom, no Alias, not pinned and no StatusReason", got)
+	if got.Name != "anna-8cc7" || got.ForkedFrom != "" || got.Alias != "" || got.Pinned || got.StatusReason != "" || got.ClaudeArgs != nil {
+		t.Errorf("old row = %+v, want name anna-8cc7, no ForkedFrom, no Alias, not pinned, no StatusReason and no ClaudeArgs", got)
 	}
 	if _, err := st.Update("a", func(r *Record) error {
 		r.ForkedFrom = "source"
 		r.Alias = "review-pr-12"
 		r.Pinned = true
 		r.StatusReason = "ログインしてください"
+		r.ClaudeArgs = []string{"--verbose"}
 		return nil
 	}); err != nil {
 		t.Fatalf("Update: %v", err)
@@ -140,6 +143,9 @@ func TestStore_MigratesAddedColumns(t *testing.T) {
 	}
 	if got.ForkedFrom != "source" || got.Alias != "review-pr-12" || !got.Pinned || got.StatusReason != "ログインしてください" {
 		t.Errorf("after reopening: ForkedFrom = %q, Alias = %q, Pinned = %v, StatusReason = %q; want source, review-pr-12, true, ログインしてください", got.ForkedFrom, got.Alias, got.Pinned, got.StatusReason)
+	}
+	if !slices.Equal(got.ClaudeArgs, []string{"--verbose"}) {
+		t.Errorf("after reopening: ClaudeArgs = %q, want [--verbose]", got.ClaudeArgs)
 	}
 }
 

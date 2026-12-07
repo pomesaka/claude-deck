@@ -36,10 +36,10 @@ func (f *fakeManager) RefreshFromJSONL()                {}
 func (f *fakeManager) ResolveJSONLPaths(session.DeckSessionID) (string, []string) {
 	return "", nil
 }
-func (f *fakeManager) CreateSession(context.Context, string, string, *session.NewWorkspace, string) (*session.Session, error) {
+func (f *fakeManager) CreateSession(context.Context, string, string, *session.NewWorkspace, string, []string) (*session.Session, error) {
 	return nil, errors.New("not used")
 }
-func (f *fakeManager) ForkSession(context.Context, session.DeckSessionID, string) (*session.Session, error) {
+func (f *fakeManager) ForkSession(context.Context, session.DeckSessionID, string, []string) (*session.Session, error) {
 	return nil, errors.New("not used")
 }
 func (f *fakeManager) ResumeSession(context.Context, session.DeckSessionID) error { return nil }

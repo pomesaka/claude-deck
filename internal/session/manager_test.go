@@ -131,7 +131,7 @@ func mustGet(t *testing.T, st *store.Store, id DeckSessionID) store.Record {
 func createPlainSession(t *testing.T, m *Manager) *Session {
 	t.Helper()
 	dir := t.TempDir()
-	sess, err := m.CreateSession(context.Background(), dir, dir, nil, "")
+	sess, err := m.CreateSession(context.Background(), dir, dir, nil, "", nil)
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestStartSession_PassesPrompt(t *testing.T) {
 	}{
 		{"create", func(t *testing.T, m *Manager, prompt string) (*Session, error) {
 			dir := t.TempDir()
-			return m.CreateSession(context.Background(), dir, dir, nil, prompt)
+			return m.CreateSession(context.Background(), dir, dir, nil, prompt, nil)
 		}},
 		{"fork", func(t *testing.T, m *Manager, prompt string) (*Session, error) {
 			useFakeJJ(t, m, false)
@@ -156,7 +156,7 @@ func TestStartSession_PassesPrompt(t *testing.T) {
 				t.Fatalf("RecordSessionStart: %v", err)
 			}
 			m.Reload()
-			return m.ForkSession(context.Background(), src.ID, prompt)
+			return m.ForkSession(context.Background(), src.ID, prompt, nil)
 		}},
 	}
 	for _, launch := range launches {
@@ -185,6 +185,157 @@ func TestStartSession_PassesPrompt(t *testing.T) {
 	}
 }
 
+// A session's own args reach each of its launches, read from the store at the
+// launch, after the project's and before the prompt; a fork does not take its
+// source's.
+func TestStartSession_ClaudeArgs(t *testing.T) {
+	// started is a session started with args and a conversation, ready to stop and resume.
+	started := func(t *testing.T, m *Manager, args []string) *Session {
+		t.Helper()
+		dir := t.TempDir()
+		sess, err := m.CreateSession(context.Background(), dir, dir, nil, "", args)
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		projects := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(projects, "p"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projects, "p", "claude-1.jsonl"), []byte(`{"type":"user"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		m.usage = usage.NewReader(projects)
+		if err := RecordSessionStart(m.store, sess.ID, "claude-1", SourceStartup); err != nil {
+			t.Fatalf("RecordSessionStart: %v", err)
+		}
+		m.Reload()
+		return sess
+	}
+	// setElsewhere writes the session's args as `claude-deck args` does, from another process.
+	setElsewhere := func(t *testing.T, m *Manager, id DeckSessionID, args []string) {
+		t.Helper()
+		if _, err := SetClaudeArgs(otherProcess(t, m), string(id), args); err != nil {
+			t.Fatalf("SetClaudeArgs: %v", err)
+		}
+		m.Reload()
+	}
+	tests := []struct {
+		name  string
+		start func(t *testing.T, m *Manager) DeckSessionID
+		want  []string // the session's args in the launch, in order
+		gone  []string // args the launch must not have
+	}{
+		{
+			name: "create passes and stores them",
+			start: func(t *testing.T, m *Manager) DeckSessionID {
+				dir := t.TempDir()
+				sess, err := m.CreateSession(context.Background(), dir, dir, nil, "hi", []string{"--mcp-config", "/c.json"})
+				if err != nil {
+					t.Fatalf("CreateSession: %v", err)
+				}
+				return sess.ID
+			},
+			want: []string{"--mcp-config", "/c.json"},
+		},
+		{
+			name: "fork takes its own, not its source's",
+			start: func(t *testing.T, m *Manager) DeckSessionID {
+				useFakeJJ(t, m, false)
+				src := started(t, m, []string{"--src"})
+				fork, err := m.ForkSession(context.Background(), src.ID, "hi", []string{"--own"})
+				if err != nil {
+					t.Fatalf("ForkSession: %v", err)
+				}
+				return fork.ID
+			},
+			want: []string{"--own"},
+			gone: []string{"--src"},
+		},
+		{
+			name: "fork without args has none of its source's",
+			start: func(t *testing.T, m *Manager) DeckSessionID {
+				useFakeJJ(t, m, false)
+				src := started(t, m, []string{"--src"})
+				fork, err := m.ForkSession(context.Background(), src.ID, "hi", nil)
+				if err != nil {
+					t.Fatalf("ForkSession: %v", err)
+				}
+				return fork.ID
+			},
+			gone: []string{"--src"},
+		},
+		{
+			name: "resume takes the args set after the start",
+			start: func(t *testing.T, m *Manager) DeckSessionID {
+				sess := started(t, m, []string{"--a"})
+				setElsewhere(t, m, sess.ID, []string{"--b"})
+				if _, err := m.Kill(sess.ID); err != nil {
+					t.Fatalf("Kill: %v", err)
+				}
+				if err := m.ResumeSession(context.Background(), sess.ID); err != nil {
+					t.Fatalf("ResumeSession: %v", err)
+				}
+				return sess.ID
+			},
+			want: []string{"--b"},
+			gone: []string{"--a"},
+		},
+		{
+			name: "restart takes the args set after the start",
+			start: func(t *testing.T, m *Manager) DeckSessionID {
+				sess := started(t, m, []string{"--a"})
+				setElsewhere(t, m, sess.ID, []string{"--b"})
+				if err := m.Restart(context.Background(), sess.ID); err != nil {
+					t.Fatalf("Restart: %v", err)
+				}
+				return sess.ID
+			},
+			want: []string{"--b"},
+			gone: []string{"--a"},
+		},
+		{
+			name: "restart after the args were removed passes none",
+			start: func(t *testing.T, m *Manager) DeckSessionID {
+				sess := started(t, m, []string{"--a"})
+				setElsewhere(t, m, sess.ID, nil)
+				if err := m.Restart(context.Background(), sess.ID); err != nil {
+					t.Fatalf("Restart: %v", err)
+				}
+				return sess.ID
+			},
+			gone: []string{"--a"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, be := newTestManager(t)
+			m.config.ProjectArgsFunc = func(string) []string { return []string{"--project"} }
+			id := tt.start(t, m)
+
+			args := be.started[len(be.started)-1].Args
+			end := len(args)
+			if i := slices.Index(args, "--"); i >= 0 {
+				end = i // the prompt follows
+			}
+			p := slices.Index(args, "--project")
+			if p < 0 {
+				t.Fatalf("args %q lack the project's", args)
+			}
+			if got := args[p+1 : end]; !slices.Equal(got, tt.want) {
+				t.Errorf("args after the project's = %q, want %q (all: %q)", got, tt.want, args)
+			}
+			for _, g := range tt.gone {
+				if slices.Contains(args, g) {
+					t.Errorf("args %q have %q", args, g)
+				}
+			}
+			if got := mustGet(t, m.store, id).ClaudeArgs; !slices.Equal(got, tt.want) {
+				t.Errorf("stored args = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // Every launch tags the session's telemetry with its own deck ID, name and
 // repository, after what claude-deck itself inherited, and sets the variable once.
 func TestStartSession_PassesResourceAttributes(t *testing.T) {
@@ -194,7 +345,7 @@ func TestStartSession_PassesResourceAttributes(t *testing.T) {
 	}{
 		{"create", func(t *testing.T, m *Manager) (*Session, error) {
 			dir := t.TempDir()
-			return m.CreateSession(context.Background(), dir, dir, nil, "")
+			return m.CreateSession(context.Background(), dir, dir, nil, "", nil)
 		}},
 		{"fork", func(t *testing.T, m *Manager) (*Session, error) {
 			useFakeJJ(t, m, false)
@@ -203,7 +354,7 @@ func TestStartSession_PassesResourceAttributes(t *testing.T) {
 				t.Fatalf("RecordSessionStart: %v", err)
 			}
 			m.Reload()
-			return m.ForkSession(context.Background(), src.ID, "")
+			return m.ForkSession(context.Background(), src.ID, "", nil)
 		}},
 		{"resume", func(t *testing.T, m *Manager) (*Session, error) {
 			sess := createPlainSession(t, m)
@@ -290,7 +441,7 @@ func TestCreateSession_MissingWorkDir(t *testing.T) {
 	repo := t.TempDir()
 	missing := filepath.Join(repo, "not-there")
 
-	if _, err := m.CreateSession(context.Background(), repo, missing, nil, ""); err == nil {
+	if _, err := m.CreateSession(context.Background(), repo, missing, nil, "", nil); err == nil {
 		t.Fatal("CreateSession in a missing directory succeeded")
 	}
 	if len(be.started) != 0 {
@@ -652,7 +803,7 @@ func TestCreateSession_BaseRev(t *testing.T) {
 			m, _ := newTestManager(t)
 			jjCalls := useFakeJJ(t, m, false)
 			repo := t.TempDir()
-			if _, err := m.CreateSession(context.Background(), repo, repo, &tt.ws, ""); err != nil {
+			if _, err := m.CreateSession(context.Background(), repo, repo, &tt.ws, "", nil); err != nil {
 				t.Fatalf("CreateSession: %v", err)
 			}
 			var news []string
@@ -1233,7 +1384,7 @@ func TestForkSession_RecordsForkedFrom(t *testing.T) {
 	}
 	m.Reload()
 
-	fork, err := m.ForkSession(context.Background(), src.ID, "")
+	fork, err := m.ForkSession(context.Background(), src.ID, "", nil)
 	if err != nil {
 		t.Fatalf("ForkSession: %v", err)
 	}
@@ -1268,7 +1419,7 @@ func TestForkSession_ResumesLatestConversation(t *testing.T) {
 	}
 	m.Reload()
 
-	if _, err := m.ForkSession(context.Background(), src.ID, ""); err != nil {
+	if _, err := m.ForkSession(context.Background(), src.ID, "", nil); err != nil {
 		t.Fatalf("ForkSession: %v", err)
 	}
 	args := be.started[len(be.started)-1].Args
@@ -1283,7 +1434,7 @@ func TestForkSession_WithoutConversation(t *testing.T) {
 	jjCalls := useFakeJJ(t, m, false)
 	src := createPlainSession(t, m)
 
-	if _, err := m.ForkSession(context.Background(), src.ID, "hi"); err == nil {
+	if _, err := m.ForkSession(context.Background(), src.ID, "hi", nil); err == nil {
 		t.Fatal("ForkSession without a conversation succeeded")
 	}
 	if len(be.started) != 1 {

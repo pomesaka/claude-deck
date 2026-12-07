@@ -125,6 +125,14 @@ claude-deck project list                       # every project's settings
 - A change applies from the next session started, without restarting the TUI. Sessions that are already running keep the arguments they were started with.
 - The directory is resolved to its repository root, the same way as `claude-deck new --dir`.
 
+For a flag that only one session should get, such as a channel only one session should receive, give it to that session instead. Its arguments are kept with the session and added after the project's every time it starts, resumes or restarts. A fork does not take its source's.
+
+```bash
+claude-deck new -- --dangerously-load-development-channels server:xwb        # a new session with them
+claude-deck args --session maika-7c78 -- --mcp-config ~/chan.json            # set them on a session; from its next launch
+claude-deck args --session maika-7c78 --clear                                # remove them
+```
+
 ## Data directories
 
 The data directory is, in order of precedence:

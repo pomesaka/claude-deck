@@ -124,6 +124,7 @@ CLI を変えたら、同梱のスキル `deck-status:claude-deck`（`deckmod/sk
 | `claude-deck alias [--session ID\|NAME] <ALIAS>` | なし。セッションに表示用の名前を付ける（英数字と `-` `_` `.`、40 文字まで）。`--session` を省くと自分のセッション（`$CLAUDE_DECK_SESSION_ID`）。空文字で消す |
 | `claude-deck gc [--dry-run]` | なし。どのセッションのものでもないワークスペースと、消えたワークスペースについての `~/.claude.json` の登録を消す |
 | `claude-deck project list` | なし。`config.toml` の `[projects]` にあるプロジェクトごとの設定を返す |
+| `claude-deck args [--session ID\|NAME] [--clear] [-- <ARG>...]` | なし。1 つのセッションにだけ足す Claude Code の起動引数（store の `claude_args`）を読み書きする。起動、再開、restart で project args の後ろに足す。`new` と `fork` も `--` の後ろで受ける（fork は元の引数を引き継がない） |
 | `claude-deck project args [--clear] <DIR> [-- <ARG>...]` | なし。そのリポジトリで Claude Code を起動するときに足す引数（`config.toml` の `claude_args`）を読み書きする。store と tmux には触れない |
 
 内部用に `claude-deck hook status|session-start|exited|rate-limits|context --session <ID>` がある。deck-status プラグインとウィンドウのコマンドが呼ぶもので、手で実行するものではない。

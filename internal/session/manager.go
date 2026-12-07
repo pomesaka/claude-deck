@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -172,14 +173,17 @@ func (m *Manager) runtime() agentruntime.Runtime {
 }
 
 // startSpec builds the runtime command for one launch. Every launch mode goes through
-// here so that the session name, the plugin dir, --add-dir and the project's own
-// arguments are passed the same way.
-func (m *Manager) startSpec(mode agentruntime.LaunchMode, runtimeID RuntimeSessionID, workDir, name, repoPath, prompt string) agentruntime.StartSpec {
+// here so that the session name, the plugin dir, --add-dir, the project's own
+// arguments and the session's own (sessionArgs) are passed the same way.
+func (m *Manager) startSpec(mode agentruntime.LaunchMode, runtimeID RuntimeSessionID, workDir, name, repoPath, prompt string, sessionArgs []string) agentruntime.StartSpec {
 	// WHY 末尾に置く: 利用者が書いた引数が、claude-deck の付ける引数の値として読まれないようにする。
+	// WHY セッションの引数を project の後ろに置く: 狭い範囲の設定を後に並べる。同じフラグを両方に
+	// 書いたときにどちらが効くかは Claude Code 次第で、確かめていない。
 	additional := m.buildAddDirArgs(repoPath)
 	if m.config.ProjectArgsFunc != nil {
 		additional = append(additional, m.config.ProjectArgsFunc(repoPath)...)
 	}
+	additional = append(additional, sessionArgs...)
 	return m.runtime().StartSpec(agentruntime.StartRequest{
 		Mode:           mode,
 		SessionID:      string(runtimeID),
@@ -357,11 +361,13 @@ type NewWorkspace struct {
 // repoPath は .jj のあるリポジトリルート、workingDir は claude を起動するディレクトリ（サブプロジェクト対応）。
 // ws が nil でなければ jj workspace を作成して隔離環境で起動する。nil なら workingDir でそのまま起動する。
 // prompt is the first instruction for the agent, or "" to start it waiting for one.
-func (m *Manager) CreateSession(ctx context.Context, repoPath string, workingDir string, ws *NewWorkspace, prompt string) (*Session, error) {
+// claudeArgs are added to this session's launches only (Session.ClaudeArgs), or nil.
+func (m *Manager) CreateSession(ctx context.Context, repoPath string, workingDir string, ws *NewWorkspace, prompt string, claudeArgs []string) (*Session, error) {
 	withWorkspace := ws != nil
 	debuglog.Printf("[CreateSession] repoPath=%q workingDir=%q workspace=%+v", repoPath, workingDir, ws)
 	repoName := filepath.Base(repoPath)
 	sess := NewSession(repoPath, repoName)
+	sess.ClaudeArgs = slices.Clone(claudeArgs)
 
 	if _, err := os.Stat(repoPath); os.IsNotExist(err) {
 		return nil, fmt.Errorf("repository not found: %s", repoPath)
@@ -395,7 +401,7 @@ func (m *Manager) CreateSession(ctx context.Context, repoPath string, workingDir
 	}
 
 	debuglog.Printf("[CreateSession] starting process workDir=%q", actualWorkDir)
-	spec := m.startSpec(agentruntime.LaunchNew, "", actualWorkDir, sess.Name, repoPath, prompt)
+	spec := m.startSpec(agentruntime.LaunchNew, "", actualWorkDir, sess.Name, repoPath, prompt, sess.ClaudeArgs)
 	if err := m.startNewSession(sess, actualWorkDir, spec); err != nil {
 		if withWorkspace {
 			m.ws().discard(repoPath, sess.Name)
@@ -577,7 +583,7 @@ func (m *Manager) ResumeSession(ctx context.Context, sessionID DeckSessionID) er
 		return fail(fmt.Errorf("directory not found: %s", workDir), true)
 	}
 
-	spec := m.startSpec(agentruntime.LaunchResume, RuntimeSessionID(csID), workDir, rec.Name, rec.RepoPath, "")
+	spec := m.startSpec(agentruntime.LaunchResume, RuntimeSessionID(csID), workDir, rec.Name, rec.RepoPath, "", rec.ClaudeArgs)
 	pid, err := m.backend.StartProcess(sessionID, m.processOpts(sessionID, rec.Name, rec.RepoPath, workDir, spec))
 	if err != nil {
 		debuglog.Printf("[ResumeSession] StartProcess failed: %v", err)
@@ -623,12 +629,16 @@ func (m *Manager) adoptExternal(sessionID DeckSessionID) error {
 // Uses claude --resume <sourceClaudeSessionID> --fork-session to inherit conversation
 // history while creating a new Claude Code session ID and JSONL file.
 // prompt is the first instruction for the forked agent, or "" to start it waiting for one.
+// claudeArgs are the fork's own launch arguments (Session.ClaudeArgs), or nil.
+// WHY 元のセッションの引数を引き継がない: チャネルを受ける引数のように、1 つのセッションだけに
+// 付けたいものがある。分身が同じチャネルを受けると、届いた知らせを 2 つのセッションが奪い合う
+// （2026-12-07 に pomesaka と決めた）。
 //
 // WHY 動いているセッションをフォークしてよい: Claude Code は起動に時間がかかるので、
 // 元のセッションが `claude-deck fork` を呼んだ場合でも、フォーク先が JSONL を読むのは
 // その呼び出しに結果が付いた後になる。フォーク先は会話と指示を壊さずに引き継いだ
 // （Claude Code 2.1.332 で確認）。
-func (m *Manager) ForkSession(ctx context.Context, sourceSessionID DeckSessionID, prompt string) (*Session, error) {
+func (m *Manager) ForkSession(ctx context.Context, sourceSessionID DeckSessionID, prompt string, claudeArgs []string) (*Session, error) {
 	m.mu.RLock()
 	srcSess, ok := m.sessions[sourceSessionID]
 	m.mu.RUnlock()
@@ -668,8 +678,9 @@ func (m *Manager) ForkSession(ctx context.Context, sourceSessionID DeckSessionID
 	sess.Isolation = WorkspaceIsolation(actualWorkDir)
 	sess.SubProjectDir = srcSubProjectDir
 	sess.ForkedFrom = srcClaudeID
+	sess.ClaudeArgs = slices.Clone(claudeArgs)
 
-	spec := m.startSpec(agentruntime.LaunchFork, srcClaudeID, actualWorkDir, sess.Name, repoPath, prompt)
+	spec := m.startSpec(agentruntime.LaunchFork, srcClaudeID, actualWorkDir, sess.Name, repoPath, prompt, sess.ClaudeArgs)
 	if err := m.startNewSession(sess, actualWorkDir, spec); err != nil {
 		m.ws().discard(repoPath, wsName)
 		return nil, fmt.Errorf("starting forked session: %w", err)

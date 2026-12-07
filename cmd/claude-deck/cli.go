@@ -48,8 +48,12 @@ type cliRequest struct {
 	Since  time.Time
 	DryRun bool // gc, send, broadcast
 	// project (Dir is the project)
-	ProjectOp  string
-	ClaudeArgs []string // projectSetArgs: the arguments to set
+	ProjectOp string
+	// ClaudeArgs are the runtime arguments to set: the project's (projectSetArgs),
+	// or the session's (new, fork, argsSet).
+	ClaudeArgs []string
+	// ArgsOp is what `args` does with the session's arguments.
+	ArgsOp argsOp
 	// hook
 	HookEvent string
 	Session   string
@@ -86,6 +90,7 @@ var cliCommands = map[string]cliParser{
 	"list":      ignoreStdin(parseListArgs),
 	"tree":      ignoreStdin(parseTreeArgs),
 	"close":     ignoreStdin(parseCloseArgs),
+	"args":      ignoreStdin(parseArgsArgs),
 	"restart":   ignoreStdin(parseRestartArgs),
 	"alias":     ignoreStdin(parseAliasArgs),
 	"gc":        ignoreStdin(parseGCArgs),
@@ -104,10 +109,12 @@ type SessionInfo struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	// Alias is the label given with `claude-deck alias`.
-	Alias    string `json:"alias,omitempty"`
-	RepoPath string `json:"repo_path"`
-	WorkDir  string `json:"work_dir"`
-	Status   string `json:"status"`
+	Alias string `json:"alias,omitempty"`
+	// ClaudeArgs are the runtime arguments added to this session's launches only.
+	ClaudeArgs []string `json:"claude_args,omitempty"`
+	RepoPath   string   `json:"repo_path"`
+	WorkDir    string   `json:"work_dir"`
+	Status     string   `json:"status"`
 	// StatusReason is what the user has to do, while Status is waiting_action.
 	StatusReason    string `json:"status_reason,omitempty"`
 	ClaudeSessionID string `json:"claude_session_id,omitempty"`
@@ -161,6 +168,7 @@ func infoFromSnapshot(s session.Snapshot, hints []session.Hint) SessionInfo {
 		ID:              string(s.ID),
 		Name:            s.Name,
 		Alias:           s.Alias,
+		ClaudeArgs:      s.ClaudeArgs,
 		RepoPath:        s.RepoPath,
 		WorkDir:         s.WorkDir(),
 		Status:          s.Status.ID(),
@@ -244,6 +252,21 @@ func runCLI(name string, args []string) error {
 			}
 		}
 		return printJSON(infos)
+	case "args":
+		var snap session.Snapshot
+		var err error
+		switch req.ArgsOp {
+		case argsSet:
+			snap, err = session.SetClaudeArgs(st, req.Target, req.ClaudeArgs)
+		case argsClear:
+			snap, err = session.SetClaudeArgs(st, req.Target, nil)
+		case argsShow:
+			snap, err = session.FindStored(st, req.Target)
+		}
+		if err != nil {
+			return err
+		}
+		return printJSON(infoWithHints(snap))
 	case "alias":
 		snap, err := session.SetAlias(st, req.Target, req.Alias)
 		if err != nil {
@@ -309,7 +332,7 @@ func runCLI(name string, args []string) error {
 				ws.BaseRev = id
 			}
 		}
-		sess, err := mgr.CreateSession(ctx, repoPath, workingDir, ws, req.Prompt)
+		sess, err := mgr.CreateSession(ctx, repoPath, workingDir, ws, req.Prompt, req.ClaudeArgs)
 		if err != nil {
 			return err
 		}
@@ -322,7 +345,7 @@ func runCLI(name string, args []string) error {
 		if err != nil {
 			return err
 		}
-		sess, err := mgr.ForkSession(ctx, src.ID, req.Prompt)
+		sess, err := mgr.ForkSession(ctx, src.ID, req.Prompt, req.ClaudeArgs)
 		if err != nil {
 			return err
 		}
@@ -356,7 +379,7 @@ func runCLI(name string, args []string) error {
 func parseNewArgs(args []string, stdin io.Reader) (cliRequest, error) {
 	fs := flag.NewFlagSet("new", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: claude-deck new [--dir DIR] [--no-workspace | --rev REV] [--prompt TEXT|-]")
+		fmt.Fprintln(fs.Output(), "Usage: claude-deck new [--dir DIR] [--no-workspace | --rev REV] [--prompt TEXT|-] [-- ARG...]")
 		fmt.Fprintln(fs.Output(), "Creates a session as n does in the TUI and prints it as JSON. The TUI need not be running.")
 		fs.PrintDefaults()
 	}
@@ -369,8 +392,9 @@ func parseNewArgs(args []string, stdin io.Reader) (cliRequest, error) {
 	if err := fs.Parse(args); err != nil {
 		return cliRequest{}, err
 	}
-	if fs.NArg() > 0 {
-		return cliRequest{}, fmt.Errorf("new: unexpected arguments: %v", fs.Args())
+	claudeArgs, err := sessionArgs("new", args, fs.Args())
+	if err != nil {
+		return cliRequest{}, err
 	}
 	if rev.set && *noWorkspace {
 		return cliRequest{}, fmt.Errorf("new: --rev needs a workspace, so it cannot go with --no-workspace")
@@ -386,13 +410,13 @@ func parseNewArgs(args []string, stdin io.Reader) (cliRequest, error) {
 	if err != nil {
 		return cliRequest{}, err
 	}
-	return cliRequest{Op: "new", Dir: absDir, NoWorkspace: *noWorkspace, Rev: rev.value, Prompt: text}, nil
+	return cliRequest{Op: "new", Dir: absDir, NoWorkspace: *noWorkspace, Rev: rev.value, Prompt: text, ClaudeArgs: claudeArgs}, nil
 }
 
 func parseForkArgs(args []string, stdin io.Reader) (cliRequest, error) {
 	fs := flag.NewFlagSet("fork", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: claude-deck fork [--session ID|NAME] [--prompt TEXT|-]")
+		fmt.Fprintln(fs.Output(), "Usage: claude-deck fork [--session ID|NAME] [--prompt TEXT|-] [-- ARG...]")
 		fmt.Fprintln(fs.Output(), "Forks a session's conversation into a new session in a new workspace, as f does in the TUI, and prints the new session as JSON.")
 		fs.PrintDefaults()
 	}
@@ -402,8 +426,9 @@ func parseForkArgs(args []string, stdin io.Reader) (cliRequest, error) {
 	if err := fs.Parse(args); err != nil {
 		return cliRequest{}, err
 	}
-	if fs.NArg() > 0 {
-		return cliRequest{}, fmt.Errorf("fork: unexpected arguments: %v", fs.Args())
+	claudeArgs, err := sessionArgs("fork", args, fs.Args())
+	if err != nil {
+		return cliRequest{}, err
 	}
 	if *target == "" {
 		return cliRequest{}, fmt.Errorf("fork: no session (--session or $%s)", session.EnvSessionID)
@@ -412,7 +437,23 @@ func parseForkArgs(args []string, stdin io.Reader) (cliRequest, error) {
 	if err != nil {
 		return cliRequest{}, err
 	}
-	return cliRequest{Op: "fork", Target: *target, Prompt: text}, nil
+	return cliRequest{Op: "fork", Target: *target, Prompt: text, ClaudeArgs: claudeArgs}, nil
+}
+
+// sessionArgs returns the session's runtime arguments: what follows the "--"
+// at which fs.Parse(args) stopped, leaving rest. nil without a "--"; an empty
+// "--", or arguments without one, are errors for the command cmd.
+func sessionArgs(cmd string, args, rest []string) ([]string, error) {
+	if i := len(args) - len(rest) - 1; i >= 0 && args[i] == "--" {
+		if len(rest) == 0 {
+			return nil, fmt.Errorf("%s: no arguments after \"--\"", cmd)
+		}
+		return rest, nil
+	}
+	if len(rest) > 0 {
+		return nil, fmt.Errorf("%s: unexpected arguments: %v (put the session's Claude Code arguments after \"--\")", cmd, rest)
+	}
+	return nil, nil
 }
 
 // optionalString is a string flag that records whether it was given, so an
@@ -848,4 +889,45 @@ func checkStatusReason(a session.Activity, reason string, kind session.WaitKind)
 		return fmt.Errorf("hook status %s: --reason is only for %s", a.Status().ID(), session.StatusWaitingAction.ID())
 	}
 	return nil
+}
+
+// argsOp is what `claude-deck args` does with a session's runtime arguments.
+type argsOp int
+
+const (
+	argsShow argsOp = iota
+	argsSet
+	argsClear
+)
+
+func parseArgsArgs(args []string) (cliRequest, error) {
+	fs := flag.NewFlagSet("args", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "Usage: claude-deck args [--session ID|NAME] [--clear] [-- ARG...]")
+		fmt.Fprintln(fs.Output(), "Reads or writes the Claude Code arguments added to one session's launches, after the project's, and prints the session as JSON.")
+		fmt.Fprintln(fs.Output(), "A running process keeps its arguments: they take effect from its next launch (r in the TUI, or claude-deck restart).")
+		fs.PrintDefaults()
+	}
+	target := fs.String("session", os.Getenv(session.EnvSessionID), "ID or name of the session (default: $"+session.EnvSessionID+", this session)")
+	clearArgs := fs.Bool("clear", false, "remove the session's arguments")
+	if err := fs.Parse(args); err != nil {
+		return cliRequest{}, err
+	}
+	claudeArgs, err := sessionArgs("args", args, fs.Args())
+	if err != nil {
+		return cliRequest{}, err
+	}
+	if *target == "" {
+		return cliRequest{}, fmt.Errorf("args: no session (--session or $%s)", session.EnvSessionID)
+	}
+	req := cliRequest{Op: "args", Target: *target, ArgsOp: argsShow}
+	switch {
+	case *clearArgs && claudeArgs != nil:
+		return cliRequest{}, fmt.Errorf("args: --clear takes no arguments")
+	case *clearArgs:
+		req.ArgsOp = argsClear
+	case claudeArgs != nil:
+		req.ArgsOp, req.ClaudeArgs = argsSet, claudeArgs
+	}
+	return req, nil
 }

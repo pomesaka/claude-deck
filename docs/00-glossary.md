@@ -51,6 +51,12 @@ deck が作成時に付ける名前（`emiri-f7d9` のような形）。作っ�
 
 **フィールド**: `Session.ForkedFrom RuntimeSessionID`
 
+### セッションの起動引数（ClaudeArgs）
+
+1 つのセッションにだけ足す Claude Code の起動引数。リポジトリの全セッションに付く project args（`config.toml` の `claude_args`）の写しで、効く範囲を 1 つのセッションにしたもの。起動、再開、restart のたびに、project args の後ろに足す。書くのは CLI の `new` と `fork`（`--` の後ろ）と `claude-deck args` で、store に残る。フォークは元のセッションの起動引数を引き継がない。
+
+**フィールド**: `Session.ClaudeArgs`、`store.Record.ClaudeArgs`（列 `claude_args`）
+
 ### 送った文（Sent）
 
 claude-deck が利用者の代わりにセッションへ打った文。`new` と `fork` の `--prompt`、`send`、`broadcast` で届けたときだけ記録する。Claude Code の会話の記録では、利用者が打った発言と同じ形（origin が human）になるので、この記録の SHA-256 と照らして見分ける。スラッシュコマンドは記録の上で別の形の行になるので記録しない。

@@ -285,7 +285,7 @@ func (m *Model) selectRepo(item repoItem, withWorkspace bool) tea.Cmd {
 		ws = &session.NewWorkspace{}
 	}
 	return func() tea.Msg {
-		sess, err := mgr.CreateSession(ctx, item.repoPath, item.projectDir, ws, "")
+		sess, err := mgr.CreateSession(ctx, item.repoPath, item.projectDir, ws, "", nil)
 		var id session.DeckSessionID
 		if sess != nil {
 			id = sess.ID

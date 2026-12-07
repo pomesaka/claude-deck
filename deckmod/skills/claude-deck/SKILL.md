@@ -13,8 +13,8 @@ CLI は store と tmux を直接操作するので、TUI が起動していな�
 
 | コマンド | 動作 |
 |---|---|
-| `new [--dir DIR] [--no-workspace \| --rev REV] [--prompt TEXT\|-]` | 新しいセッションを作り、tmux のウィンドウで Claude Code を起動する。`--rev` でワークスペースの土台の revision を選ぶ（既定は `trunk()`）。`--prompt` の文を最初の指示として渡す |
-| `fork [--session ID\|NAME] [--prompt TEXT\|-]` | セッションの会話を引き継いだ新しいセッションを、新しいワークスペースで起動する。`--session` を省くと自分をフォークする。`--prompt` の文を最初の指示として渡す |
+| `new [--dir DIR] [--no-workspace \| --rev REV] [--prompt TEXT\|-] [-- ARG...]` | 新しいセッションを作り、tmux のウィンドウで Claude Code を起動する。`--rev` でワークスペースの土台の revision を選ぶ（既定は `trunk()`）。`--prompt` の文を最初の指示として渡す。`--` の後ろは、そのセッションにだけ足す Claude Code の起動引数 |
+| `fork [--session ID\|NAME] [--prompt TEXT\|-] [-- ARG...]` | セッションの会話を引き継いだ新しいセッションを、新しいワークスペースで起動する。`--session` を省くと自分をフォークする。`--prompt` の文を最初の指示として渡す。元のセッションの起動引数は引き継がず、`--` の後ろに書いたものだけを付ける |
 | `list [--alias TEXT]` | claude-deck のセッションを TUI の一覧と同じ順で返す。claude-deck の外で起動したセッションは含まない。`--alias` を付けると、エイリアスにその文字列を含むものだけを返す |
 | `list --only ID\|NAME,...` | 挙げたセッションだけを返す。ID か名前に、そのまま一致するもの（`send --id` と同じ指し方）。`broadcast` では、当たらない名前と、2 つ以上に当たる名前があると何も送らずに止まる |
 | `list --repo TEXT` | リポジトリの名前（`repo_path` の末尾）にその文字列を含むセッションだけを返す。大文字と小文字を区別しない。`--alias` と組み合わせると両方に当たるものだけを返す |
@@ -31,6 +31,7 @@ CLI は store と tmux を直接操作するので、TUI が起動していな�
 | `sent [--since TIME]` | claude-deck が利用者の代わりに打った文（`new` と `fork` の `--prompt`、`send`、`broadcast`）の記録を、古い順に返す。スラッシュコマンドは記録しない。`{session_id, claude_session_id, sent_at, source, text_sha256}`。`--since` は RFC 3339 か、今からさかのぼる長さ（`24h`） |
 | `project list` | 設定ファイルにある、プロジェクトごとの設定を返す |
 | `project args [--clear] <DIR> [-- <ARG>...]` | そのリポジトリで Claude Code を起動するときに足す引数を読み書きする |
+| `args [--session ID\|NAME] [--clear] [-- ARG...]` | 1 つのセッションにだけ足す Claude Code の起動引数を読み書きする。`--session` を省くと自分のセッション。起動、再開、`restart` のたびに、project args の後ろに足す。動いているプロセスは変わらず、次の起動から効く |
 
 出力は JSON。`new`・`fork`・`close`・`alias` は次の形で 1 件、`list` はその配列を返す。
 
@@ -174,6 +175,14 @@ claude-deck が打った文も、Claude Code の会話の記録では利用者�
 - `DIR` は、`new --dir` と同じ規則でリポジトリのルートに読み替える
 - 設定は、次に起動・再開・フォークするセッションから効く。動いているセッションの引数は変わらないので、効かせたいセッションは `restart` する
 - 利用者の設定ファイルを書き換えるので、頼まれたときだけ実行する
+
+## args
+
+1 つのセッションにだけ付けたい起動引数（チャネルを受ける `--dangerously-load-development-channels` など）は、`project args` でなくこちらに置く。`project args` はリポジトリの全部のセッションに付く。
+
+- `args -- <ARG>...` で置き換え、`args --clear` で消し、`args` で今の値を返す。出力は `new` と同じセッションの JSON で、起動引数は `claude_args`（無ければ欄が無い）
+- 自分に付けて今すぐ効かせるなら、続けて `restart` を自分に打つ
+- 新しく立てるセッションに付けるなら、`new` の `--` の後ろに書く。後から `args` で付けるより、最初の起動から効く
 
 ## CLI に無い操作
 

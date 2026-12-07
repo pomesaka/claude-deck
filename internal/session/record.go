@@ -1,6 +1,7 @@
 package session
 
 import (
+	"slices"
 	"time"
 
 	"github.com/pomesaka/claude-deck/internal/store"
@@ -27,6 +28,7 @@ func (s *Session) recordLocked() store.Record {
 		ID:             string(s.ID),
 		Name:           s.Name,
 		Alias:          s.Alias,
+		ClaudeArgs:     slices.Clone(s.ClaudeArgs),
 		Pinned:         s.Pinned,
 		RepoPath:       s.RepoPath,
 		RepoName:       s.RepoName,
@@ -80,6 +82,7 @@ func (s *Session) applyControlRecordLocked(r store.Record) {
 	s.Origin = OriginDeck
 	s.Name = r.Name
 	s.Alias = r.Alias
+	s.ClaudeArgs = slices.Clone(r.ClaudeArgs)
 	s.Pinned = r.Pinned
 	s.Isolation = isolationFromRecord(r)
 	s.SessionChain = s.SessionChain[:0]

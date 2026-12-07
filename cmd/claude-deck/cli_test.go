@@ -1,6 +1,7 @@
 package main
 
 import (
+	json "encoding/json/v2"
 	"errors"
 	"io"
 	"os"
@@ -48,6 +49,36 @@ func TestParseCLIArgs(t *testing.T) {
 			command: "new",
 			args:    []string{"--dir", "/tmp/repo", "--rev", "main"},
 			want:    cliRequest{Op: "new", Dir: "/tmp/repo", Rev: "main"},
+		},
+		{
+			name:    "new with the session's own Claude Code args, flags included",
+			command: "new",
+			args:    []string{"--prompt", "hi", "--", "--mcp-config", "/c.json", "--dangerously-load-development-channels", "server:xcel"},
+			want:    cliRequest{Op: "new", Dir: wd, Prompt: "hi", ClaudeArgs: []string{"--mcp-config", "/c.json", "--dangerously-load-development-channels", "server:xcel"}},
+		},
+		{
+			name:    "fork with its own args",
+			command: "fork",
+			args:    []string{"--session", "a", "--", "--verbose"},
+			want:    cliRequest{Op: "fork", Target: "a", ClaudeArgs: []string{"--verbose"}},
+		},
+		{
+			name:    "args shows a session's",
+			command: "args",
+			args:    []string{"--session", "anna-8cc7"},
+			want:    cliRequest{Op: "args", Target: "anna-8cc7", ArgsOp: argsShow},
+		},
+		{
+			name:    "args replaces them",
+			command: "args",
+			args:    []string{"--session", "anna-8cc7", "--", "--mcp-config", "/c.json"},
+			want:    cliRequest{Op: "args", Target: "anna-8cc7", ArgsOp: argsSet, ClaudeArgs: []string{"--mcp-config", "/c.json"}},
+		},
+		{
+			name:    "args clears them",
+			command: "args",
+			args:    []string{"--session", "anna-8cc7", "--clear"},
+			want:    cliRequest{Op: "args", Target: "anna-8cc7", ArgsOp: argsClear},
 		},
 		{
 			name:    "restart a session",
@@ -417,6 +448,14 @@ func TestParseCLIArgsRejectsInvalid(t *testing.T) {
 		{name: "new with --rev and no value", command: "new", args: []string{"--rev"}},
 		{name: "new with rev and no workspace", command: "new", args: []string{"--rev", "x", "--no-workspace"}},
 		{name: "restart without target", command: "restart"},
+		{name: "new with nothing after --", command: "new", args: []string{"--"}},
+		{name: "new with args without --", command: "new", args: []string{"--prompt", "hi", "extra"}},
+		{name: "fork with nothing after --", command: "fork", args: []string{"--session", "a", "--"}},
+		{name: "args with --clear and args", command: "args", args: []string{"--session", "a", "--clear", "--", "--x"}},
+		{name: "args with nothing after --", command: "args", args: []string{"--session", "a", "--"}},
+		{name: "args without a session", command: "args", args: []string{"--", "--x"}},
+		{name: "args with args without --", command: "args", args: []string{"--session", "a", "--x-not-a-flag-of-args"}},
+		{name: "args with a positional argument", command: "args", args: []string{"--session", "a", "extra"}},
 		{name: "restart with two targets", command: "restart", args: []string{"a", "b"}},
 		{name: "restart with an empty target", command: "restart", args: []string{""}},
 		{name: "restart after the turn as a dry run", command: "restart", args: []string{"--after-turn", "--dry-run", "a"}},
@@ -581,4 +620,39 @@ func TestRestartResult(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Without --session, args works on the session it runs in.
+func TestParseArgsArgs_SessionFromEnv(t *testing.T) {
+	t.Setenv("CLAUDE_DECK_SESSION_ID", "self-id")
+	got, err := cliCommands["args"]([]string{"--", "--verbose"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := cliRequest{Op: "args", Target: "self-id", ArgsOp: argsSet, ClaudeArgs: []string{"--verbose"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+// The session's args are in its JSON, and the key is absent without them.
+func TestInfoFromSnapshot_ClaudeArgs(t *testing.T) {
+	marshal := func(t *testing.T, args []string) string {
+		t.Helper()
+		data, err := json.Marshal(infoFromSnapshot(session.Snapshot{ID: "a", ClaudeArgs: args}, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	t.Run("with args", func(t *testing.T) {
+		if got, want := marshal(t, []string{"--mcp-config", "/c.json"}), `"claude_args":["--mcp-config","/c.json"]`; !strings.Contains(got, want) {
+			t.Errorf("JSON = %s, want it to have %s", got, want)
+		}
+	})
+	t.Run("without args", func(t *testing.T) {
+		if got := marshal(t, nil); strings.Contains(got, "claude_args") {
+			t.Errorf("JSON = %s, want no claude_args", got)
+		}
+	})
 }

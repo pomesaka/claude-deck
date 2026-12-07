@@ -3,6 +3,7 @@ package session
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -87,6 +88,31 @@ func SetAlias(st *store.Store, key, alias string) (Snapshot, error) {
 			return err
 		}
 		r.Alias = alias
+		out = r
+		return tx.Put(r)
+	})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return newSessionFromRecord(out).Snapshot(), nil
+}
+
+// SetClaudeArgs sets the runtime arguments of the deck session key names (an
+// ID, or a name only one session has): added after the project's to its
+// launches from the next one on (resume, restart). nil removes them.
+// A running process keeps the arguments it started with.
+func SetClaudeArgs(st *store.Store, key string, args []string) (Snapshot, error) {
+	var out store.Record
+	err := st.Tx(func(tx *store.Tx) error {
+		recs, err := tx.List()
+		if err != nil {
+			return err
+		}
+		r, err := findRecord(recs, key)
+		if err != nil {
+			return err
+		}
+		r.ClaudeArgs = slices.Clone(args)
 		out = r
 		return tx.Put(r)
 	})

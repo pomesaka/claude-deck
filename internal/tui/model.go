@@ -34,8 +34,8 @@ type sessionManager interface {
 	ListSessions() []*session.Session
 	RefreshFromJSONL()
 	ResolveJSONLPaths(id session.DeckSessionID) (current string, prior []string)
-	CreateSession(ctx context.Context, repoPath, workingDir string, ws *session.NewWorkspace, prompt string) (*session.Session, error)
-	ForkSession(ctx context.Context, source session.DeckSessionID, prompt string) (*session.Session, error)
+	CreateSession(ctx context.Context, repoPath, workingDir string, ws *session.NewWorkspace, prompt string, claudeArgs []string) (*session.Session, error)
+	ForkSession(ctx context.Context, source session.DeckSessionID, prompt string, claudeArgs []string) (*session.Session, error)
 	ResumeSession(ctx context.Context, id session.DeckSessionID) error
 	Kill(id session.DeckSessionID) (session.CloseResult, error)
 	SetPinned(id session.DeckSessionID, pinned bool) error

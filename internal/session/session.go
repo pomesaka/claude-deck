@@ -1,6 +1,7 @@
 package session
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -203,9 +204,12 @@ type Session struct {
 	// 再開はこの名前でワークスペースを作り直し、gc はこの名前で持ち主を判定する。
 	Alias string `json:"-"`
 	// Pinned は一覧の一番下の組に置くかどうか（TUI の p）。
-	Pinned   bool   `json:"-"`
-	RepoPath string `json:"repo_path"` // immutable after creation
-	RepoName string `json:"repo_name"` // immutable after creation
+	Pinned bool `json:"-"`
+	// ClaudeArgs はこのセッションの起動にだけ、project args の後ろに足す引数（`claude-deck args`）。無ければ nil。
+	// 書くのは CLI（new、fork、args）で、起動、再開、restart が読む。
+	ClaudeArgs []string `json:"-"`
+	RepoPath   string   `json:"repo_path"` // immutable after creation
+	RepoName   string   `json:"repo_name"` // immutable after creation
 	// Isolation is where the process runs: directly in a directory, or in the
 	// session's jj workspace. Set by CreateSession/ForkSession, changed by Kill
 	// and ResumeSession through the store.
@@ -313,7 +317,9 @@ type Snapshot struct {
 	ID   DeckSessionID
 	Name string
 	// Alias is the label given with `claude-deck alias`, or "".
-	Alias            string
+	Alias string
+	// ClaudeArgs are the runtime arguments of this session only, or nil.
+	ClaudeArgs       []string
 	Pinned           bool
 	RepoPath         string
 	RepoName         string
@@ -415,6 +421,7 @@ func (s *Session) Snapshot() Snapshot {
 		ID:               s.ID,
 		Name:             s.Name,
 		Alias:            s.Alias,
+		ClaudeArgs:       slices.Clone(s.ClaudeArgs),
 		Pinned:           s.Pinned,
 		RepoPath:         s.RepoPath,
 		RepoName:         s.RepoName,

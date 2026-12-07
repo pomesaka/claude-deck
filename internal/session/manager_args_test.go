@@ -14,6 +14,7 @@ func TestStartSpec_SharedFlags(t *testing.T) {
 		pluginDir   string
 		addDirs     []string
 		projectArgs []string
+		sessionArgs []string
 		want        []string
 	}{
 		{
@@ -51,6 +52,20 @@ func TestStartSpec_SharedFlags(t *testing.T) {
 			projectArgs: []string{"--dangerously-load-development-channels", "server:xwb"},
 			want:        []string{"--name", "anna-8cc7", "--plugin-dir", "/data/plugin", "--add-dir", "/shared", "--dangerously-load-development-channels", "server:xwb"},
 		},
+		{
+			name:        "the session's args come after the project's, in their order",
+			sessName:    "anna-8cc7",
+			addDirs:     []string{"/shared"},
+			projectArgs: []string{"--verbose"},
+			sessionArgs: []string{"--z", "--a"},
+			want:        []string{"--name", "anna-8cc7", "--add-dir", "/shared", "--verbose", "--z", "--a"},
+		},
+		{
+			name:        "the session's args without project args",
+			sessName:    "anna-8cc7",
+			sessionArgs: []string{"--mcp-config", "/x.json"},
+			want:        []string{"--name", "anna-8cc7", "--mcp-config", "/x.json"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -59,7 +74,7 @@ func TestStartSpec_SharedFlags(t *testing.T) {
 			m.config.ProjectArgsFunc = func(string) []string { return tt.projectArgs }
 			m.config.PluginDir = tt.pluginDir
 
-			got := m.startSpec(agentruntime.LaunchNew, "", "/repo", tt.sessName, "/repo", "").Args
+			got := m.startSpec(agentruntime.LaunchNew, "", "/repo", tt.sessName, "/repo", "", tt.sessionArgs).Args
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("startSpec(%q).Args = %v, want %v", tt.sessName, got, tt.want)
 			}
@@ -67,15 +82,16 @@ func TestStartSpec_SharedFlags(t *testing.T) {
 	}
 }
 
+// The project's and the session's args reach every launch mode.
 func TestStartSpec_ProjectArgsInEveryLaunchMode(t *testing.T) {
 	tests := []struct {
 		name string
 		mode agentruntime.LaunchMode
 		want []string
 	}{
-		{name: "new", mode: agentruntime.LaunchNew, want: []string{"--name", "anna-8cc7", "--x"}},
-		{name: "resume", mode: agentruntime.LaunchResume, want: []string{"--resume", "claude-1", "--name", "anna-8cc7", "--x"}},
-		{name: "fork", mode: agentruntime.LaunchFork, want: []string{"--resume", "claude-1", "--fork-session", "--name", "anna-8cc7", "--x"}},
+		{name: "new", mode: agentruntime.LaunchNew, want: []string{"--name", "anna-8cc7", "--x", "--s"}},
+		{name: "resume", mode: agentruntime.LaunchResume, want: []string{"--resume", "claude-1", "--name", "anna-8cc7", "--x", "--s"}},
+		{name: "fork", mode: agentruntime.LaunchFork, want: []string{"--resume", "claude-1", "--fork-session", "--name", "anna-8cc7", "--x", "--s"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -87,7 +103,7 @@ func TestStartSpec_ProjectArgsInEveryLaunchMode(t *testing.T) {
 				return []string{"--x"}
 			}
 
-			got := m.startSpec(tt.mode, "claude-1", "/ws", "anna-8cc7", "/repo", "").Args
+			got := m.startSpec(tt.mode, "claude-1", "/ws", "anna-8cc7", "/repo", "", []string{"--s"}).Args
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("startSpec(%v).Args = %v, want %v", tt.mode, got, tt.want)
 			}

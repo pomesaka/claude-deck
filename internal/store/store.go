@@ -87,6 +87,9 @@ type Record struct {
 	// Compactions is how many times the current Claude Code session compacted
 	// its conversation; nil when it is not known.
 	Compactions *int
+	// ClaudeArgs are the runtime arguments added to this session's launches
+	// only, after the project's; nil when none.
+	ClaudeArgs []string
 }
 
 const schema = `
@@ -122,7 +125,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 	context_window              INTEGER,
 	compactions                 INTEGER,
 	wait_kind                   TEXT NOT NULL DEFAULT '',
-	active_at                   INTEGER
+	active_at                   INTEGER,
+	claude_args                 TEXT NOT NULL DEFAULT '[]'
 );`
 
 // Values of the isolation column.
@@ -162,13 +166,14 @@ var addedColumns = []struct{ name, ddl string }{
 	{"compactions", "compactions INTEGER"},
 	{"wait_kind", "wait_kind TEXT NOT NULL DEFAULT ''"},
 	{"active_at", "active_at INTEGER"},
+	{"claude_args", "claude_args TEXT NOT NULL DEFAULT '[]'"},
 }
 
 const columns = `id, name, repo_path, repo_name, workspace_path, workspace_name, sub_project_dir,
 	session_chain, status, finished_at, pid, error_message, terminal_title, bookmark_name,
 	last_jj_revision, last_jj_parent_revision, prompt, permission_mode, started_at, last_activity,
 	closing_at, launching_at, forked_from, alias, pinned, isolation, status_reason,
-	context_tokens, context_window, compactions, wait_kind, active_at`
+	context_tokens, context_window, compactions, wait_kind, active_at, claude_args`
 
 // upsert writes one row: it inserts it, or, when the ID exists, updates the
 // columns this binary knows.
@@ -435,12 +440,20 @@ func (t *Tx) Put(r Record) error {
 	if err != nil {
 		return fmt.Errorf("marshaling session chain: %w", err)
 	}
+	args := r.ClaudeArgs
+	if args == nil {
+		args = []string{}
+	}
+	argsJSON, err := json.Marshal(args)
+	if err != nil {
+		return fmt.Errorf("marshaling claude args: %w", err)
+	}
 	_, err = t.tx.Exec(upsert,
 		r.ID, r.Name, r.RepoPath, r.RepoName, r.WorkspacePath, r.WorkspaceName, r.SubProjectDir,
 		string(chainJSON), r.Status, nullableTime(r.FinishedAt), r.PID, r.ErrorMessage, r.TerminalTitle, r.BookmarkName,
 		r.LastJJRevision, r.LastJJParentRevision, r.Prompt, r.PermissionMode, unixNano(r.StartedAt), unixNano(r.LastActivity),
 		nullableTime(r.ClosingAt), nullableTime(r.LaunchingAt), r.ForkedFrom, r.Alias, r.Pinned, r.Isolation, r.StatusReason,
-		nullableInt(r.ContextTokens), nullableInt(r.ContextWindow), nullableInt(r.Compactions), r.WaitKind, nullableTime(r.ActiveAt),
+		nullableInt(r.ContextTokens), nullableInt(r.ContextWindow), nullableInt(r.Compactions), r.WaitKind, nullableTime(r.ActiveAt), string(argsJSON),
 	)
 	return err
 }
@@ -478,7 +491,7 @@ func scanAll(rows *sql.Rows) ([]Record, error) {
 	for rows.Next() {
 		var (
 			r                       Record
-			chainJSON               string
+			chainJSON, argsJSON     string
 			finishedAt, closingAt   sql.NullInt64
 			launchingAt             sql.NullInt64
 			startedAt, lastActivity int64
@@ -492,7 +505,7 @@ func scanAll(rows *sql.Rows) ([]Record, error) {
 			&chainJSON, &r.Status, &finishedAt, &r.PID, &r.ErrorMessage, &r.TerminalTitle, &r.BookmarkName,
 			&r.LastJJRevision, &r.LastJJParentRevision, &r.Prompt, &r.PermissionMode, &startedAt, &lastActivity,
 			&closingAt, &launchingAt, &r.ForkedFrom, &r.Alias, &r.Pinned, &r.Isolation, &r.StatusReason,
-			&contextTokens, &contextWindow, &compactions, &r.WaitKind, &activeAt,
+			&contextTokens, &contextWindow, &compactions, &r.WaitKind, &activeAt, &argsJSON,
 		); err != nil {
 			return nil, err
 		}
@@ -504,6 +517,12 @@ func scanAll(rows *sql.Rows) ([]Record, error) {
 		}
 		if len(r.SessionChain) == 0 {
 			r.SessionChain = nil
+		}
+		if err := json.Unmarshal([]byte(argsJSON), &r.ClaudeArgs); err != nil {
+			return nil, fmt.Errorf("session %s: parsing claude args: %w", r.ID, err)
+		}
+		if len(r.ClaudeArgs) == 0 {
+			r.ClaudeArgs = nil
 		}
 		r.FinishedAt = timePtr(finishedAt)
 		r.ClosingAt = timePtr(closingAt)
