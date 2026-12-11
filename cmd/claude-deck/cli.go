@@ -116,7 +116,10 @@ type SessionInfo struct {
 	WorkDir    string   `json:"work_dir"`
 	Status     string   `json:"status"`
 	// StatusReason is what the user has to do, while Status is waiting_action.
-	StatusReason    string `json:"status_reason,omitempty"`
+	StatusReason string `json:"status_reason,omitempty"`
+	// WaitKind is what a waiting_action session waits for, to tell the waits
+	// apart without reading StatusReason's words.
+	WaitKind        string `json:"wait_kind,omitempty"`
 	ClaudeSessionID string `json:"claude_session_id,omitempty"`
 	// SessionChain is every Claude Code session ID of the session, oldest first
 	// (one more for each /clear). The last one is ClaudeSessionID.
@@ -173,6 +176,7 @@ func infoFromSnapshot(s session.Snapshot, hints []session.Hint) SessionInfo {
 		WorkDir:         s.WorkDir(),
 		Status:          s.Status.ID(),
 		StatusReason:    s.StatusReason,
+		WaitKind:        string(s.WaitKind),
 		ClaudeSessionID: string(s.RuntimeSessionID),
 		SessionChain:    chain,
 		ForkedFrom:      string(s.ForkedFrom),

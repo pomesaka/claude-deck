@@ -202,3 +202,17 @@ func TestFormatLastActivity(t *testing.T) {
 		})
 	}
 }
+
+// A launch that stalled is listed as a wait for the user, with the reason:
+// the TUI reads the row through Session.Snapshot, which derives it.
+func TestRenderSessionItem_StalledLaunch(t *testing.T) {
+	launched := time.Now().Add(-time.Hour)
+	s := &session.Session{
+		Name: "kiara-7655", RepoPath: "/src/pomesaka/claude-deck", RepoName: "claude-deck",
+		Status: session.StatusStarting, LaunchedAt: &launched, StartedAt: launched,
+	}
+	got := ansi.Strip(renderSessionItem(s.Snapshot(), false, 400))
+	if !strings.Contains(got, session.StartingStalledReason) {
+		t.Errorf("rendered:\n%s\nwant the reason %q", got, session.StartingStalledReason)
+	}
+}

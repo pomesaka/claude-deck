@@ -520,6 +520,7 @@ func TestDashboard_KeysByOriginAndStatus(t *testing.T) {
 		{"r on an external session adopts it", session.OriginExternal, session.StatusUnknown, "r", "Resuming"},
 		{"r on an unknown status is refused", session.OriginDeck, session.StatusUnknown, "r", "Cannot resume: unknown status"},
 		{"r on a running session is refused", session.OriginDeck, session.StatusRunning, "r", "Cannot resume a running session"},
+		{"r on a starting session is refused", session.OriginDeck, session.StatusStarting, "r", "Cannot resume a running session"},
 		{"Enter on a completed session resumes", session.OriginDeck, session.StatusCompleted, "enter", "Resuming"},
 		{"x on an external session is refused", session.OriginExternal, session.StatusUnknown, "x", "Cannot close an external session"},
 		{"x on an unknown status closes", session.OriginDeck, session.StatusUnknown, "x", "Closing"},
@@ -536,5 +537,23 @@ func TestDashboard_KeysByOriginAndStatus(t *testing.T) {
 				t.Errorf("footer = %q, want it to contain %q", d.footer(), tt.want)
 			}
 		})
+	}
+}
+
+// The list is read again on the tick a launch stalls, and only then: nothing
+// else tells the TUI that time has passed.
+func TestDashboard_NotesStalledLaunchOnce(t *testing.T) {
+	d := newDashboard(t, 1, 30)
+	s := d.mgr.sessions[0]
+	if d.m.noteStalledLaunches() {
+		t.Fatal("a stalled launch noted before any")
+	}
+	launched := time.Now().Add(-time.Hour)
+	s.Status, s.LaunchedAt = session.StatusStarting, &launched
+	if !d.m.noteStalledLaunches() {
+		t.Error("the stalled launch was not noted")
+	}
+	if d.m.noteStalledLaunches() {
+		t.Error("the same stalled launch was noted twice")
 	}
 }

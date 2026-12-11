@@ -74,6 +74,7 @@ func TestLastMoved(t *testing.T) {
 		{"a hook after the start", Snapshot{StartedAt: at(1), ActiveAt: new(at(5))}, at(5)},
 		{"the transcript is newer than the last hook", Snapshot{StartedAt: at(1), ActiveAt: new(at(5)), LastActivity: at(6)}, at(6)},
 		{"finished last", Snapshot{StartedAt: at(1), ActiveAt: new(at(5)), FinishedAt: new(at(7))}, at(7)},
+		{"launched again after a long rest", Snapshot{StartedAt: at(1), ActiveAt: new(at(5)), LaunchedAt: new(at(9))}, at(9)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

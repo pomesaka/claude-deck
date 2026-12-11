@@ -121,6 +121,42 @@ func TestHooksReachList_Stale(t *testing.T) {
 	}
 }
 
+// list sees a stalled launch as waiting_action without the TUI, and a hook ends it.
+func TestHooksReachList_Starting(t *testing.T) {
+	listed := func(t *testing.T, st *store.Store) SessionInfo {
+		t.Helper()
+		snaps, err := session.ListStored(st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return infoFromSnapshot(snaps[0], nil)
+	}
+	tests := []struct {
+		name       string
+		launchedAt time.Time
+		wantStatus string
+		wantReason string
+		wantKind   string
+	}{
+		{"just launched", time.Now().Add(-time.Second), "starting", "", ""},
+		{"launched long ago", time.Now().Add(-time.Hour), "waiting_action", session.StartingStalledReason, "launch"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st := openCLIStore(t, store.Record{ID: "abc", Name: "anna-8cc7", Status: "starting", LaunchedAt: &tt.launchedAt, Isolation: store.IsolationDirect})
+			if got := listed(t, st); got.Status != tt.wantStatus || got.StatusReason != tt.wantReason || got.WaitKind != tt.wantKind {
+				t.Errorf("listed (%q, %q, %q), want (%q, %q, %q)", got.Status, got.StatusReason, got.WaitKind, tt.wantStatus, tt.wantReason, tt.wantKind)
+			}
+			if err := session.RecordHookStatus(st, "abc", session.ActivityIdle, session.Wait{}); err != nil {
+				t.Fatal(err)
+			}
+			if got := listed(t, st); got.Status != "idle" || got.StatusReason != "" {
+				t.Errorf("after a hook: listed (%q, %q), want (idle, \"\")", got.Status, got.StatusReason)
+			}
+		})
+	}
+}
+
 // fakeWorkspaces answers WorkspaceChanges for listHints and records the paths read.
 type fakeWorkspaces struct {
 	files, commits int

@@ -21,6 +21,7 @@ func TestStatus_String(t *testing.T) {
 		{StatusIdle, "idle"},
 		{StatusSubagentRunning, "subagents running"},
 		{StatusWaitingAction, "waiting for your action"},
+		{StatusStarting, "starting"},
 		{StatusUnknown, "unknown"},
 		{Status(99), "unknown"},
 	}
@@ -45,6 +46,7 @@ func TestStatus_IsLiveIsTerminal(t *testing.T) {
 		{StatusIdle, true, false},
 		{StatusSubagentRunning, true, false},
 		{StatusWaitingAction, true, false},
+		{StatusStarting, true, false},
 		{StatusCompleted, false, true},
 		{StatusError, false, true},
 	}
@@ -61,7 +63,7 @@ func TestStatus_IsLiveIsTerminal(t *testing.T) {
 // The store holds Status.ID strings; parsing must round-trip them and turn
 // anything else into Unknown.
 func TestStatusFromID(t *testing.T) {
-	for _, s := range []Status{StatusRunning, StatusWaitingApproval, StatusWaitingAnswer, StatusIdle, StatusSubagentRunning, StatusWaitingAction, StatusCompleted, StatusError} {
+	for _, s := range []Status{StatusRunning, StatusWaitingApproval, StatusWaitingAnswer, StatusIdle, StatusSubagentRunning, StatusWaitingAction, StatusCompleted, StatusError, StatusStarting} {
 		if got, ok := StatusFromID(s.ID()); !ok || got != s {
 			t.Errorf("StatusFromID(%q) = %v, %v; want %v, true", s.ID(), got, ok, s)
 		}
@@ -91,7 +93,7 @@ func TestActivityFromID(t *testing.T) {
 		}
 		seen[a.Status()] = true
 	}
-	for _, id := range []string{"completed", "error", "unmanaged", "", "bogus"} {
+	for _, id := range []string{"completed", "error", "starting", "unmanaged", "", "bogus"} {
 		if _, ok := ActivityFromID(id); ok {
 			t.Errorf("ActivityFromID(%q) accepted, want refused", id)
 		}
@@ -112,6 +114,7 @@ func TestStatus_NeedsAttention(t *testing.T) {
 		{StatusUnknown, false},
 		{StatusSubagentRunning, false},
 		{StatusWaitingAction, true},
+		{StatusStarting, false},
 	}
 	for _, tt := range tests {
 		if got := tt.status.NeedsAttention(); got != tt.want {
@@ -237,7 +240,7 @@ func TestSession_ConcurrentAccess(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 100 {
-			_ = sess.GetStatus()
+			_ = sess.ShownStatus()
 			_ = sess.Elapsed()
 		}
 	}()

@@ -82,23 +82,27 @@ deck セッションの実行状態。動いている間の活動（Activity）�
 
 | 値 | 意味 |
 |----|------|
+| Starting | claude-deck が Claude Code のプロセスを起動し（new、fork、再開、restart）、まだそのプロセスから何も届いていない。Codex の行は入らない（下の遷移の規則）。store に起動の時刻（`launched_at`）を持つ。起動から 30 秒を超えると、`list` と TUI は WaitingAction として見せる（下の「起動の長引き」） |
 | Idle | プロセス起動済みだが Claude が処理中でない (Hook turn.complete) |
 | Running | Claude が思考/実行中 (Hook turn.start / tool.call) |
 | SubagentRunning | メインのターンは終わったが、バックグラウンドのサブエージェントが動いている (Hook turn.complete) |
 | WaitingApproval | ツール承認待ち (Hook PermissionRequest) |
 | WaitingAnswer | ユーザー質問待ち (Hook PermissionRequest / AskUserQuestion の tool.call) |
-| WaitingAction | メインのターンを終えて、利用者が `!` のコマンドを実行するのを待っている。ターンの最後の返答の行頭に `! コマンド` があったとき (Hook classic.Stop と turn.complete)。理由（store の `status_reason`）と、何を待つかの種類（`wait_kind`。`! コマンド`は `command`、API の誤りで止まったときは `api_error`）を持ち、次のメインのターンの開始と `/clear` で外れる |
+| WaitingAction | メインのターンを終えて、利用者が `!` のコマンドを実行するのを待っている。ターンの最後の返答の行頭に `! コマンド` があったとき (Hook classic.Stop と turn.complete)。理由（store の `status_reason`）と、何を待つかの種類（`wait_kind`。`! コマンド`は `command`、API の誤りで止まったときは `api_error`。長引いた起動は読むときに `launch` を付ける）を持ち、次のメインのターンの開始と `/clear` で外れる |
 | Completed | プロセス終了 (ウィンドウのコマンドの `hook exited` / close / ウィンドウ消失の検知) |
 | Error | 再開でワークスペースを作り直せなかった、または終了済みセッションの作業ディレクトリが消えている |
 | Unknown | store にこの版の知らない値がある（新しい版の claude-deck が書いた）。動いているとも終わったとも扱わず、hook も再開も prune も行に触れない。外部セッションの Status もこれ |
 
-Idle から WaitingAction までの 6 つが活動（**型**: `session.Activity`）で、hook と Codex の JSONL が報告できるのはこれだけ。
+Idle から WaitingAction までの 6 つが活動（**型**: `session.Activity`）で、hook と Codex の JSONL が報告できるのはこれだけ。Starting と活動が、動いている状態（`IsLive`）。
 
-遷移の規則は次の 3 つ。
+遷移の規則は次の 4 つ。
 
+- Claude Code のプロセスを起動するたびに Starting にする（`beginLaunch`）。プロセスが状態を知らせる hook（status か session-start）が最初に届いたら抜ける。context と rate-limits（deckmod の Mod の `session.measure` から届く）では抜けない。信頼の確認の間に届くかを確かめておらず、届くなら確認が出たまま Idle に見えるためだ。Codex は hook が無く、起動を終えたと知らせる便りが無いので、起動した時点で Idle にする（`agentruntime.Provider.ReportsLaunch`）。抜けた先は status が知らせた活動で、session-start なら Idle（`leaveStarting`）。`claude_session_id` の有無では決めない。restart と再開では前の ID が最初から入っている
 - hook が報告するステータス（Idle、Running、SubagentRunning、WaitingApproval、WaitingAnswer、WaitingAction）は、動いているセッションにだけ適用する。動いている間は、この 6 つのどれからどれへも移る。終了済み（Completed / Error）と Unknown の行には適用しない
 - 終了は、ウィンドウのコマンドの `hook exited`、`x` と `claude-deck close`、ウィンドウ消失の検知の 3 経路で記録し、Completed にする。すでに Error の行は Error のまま
-- Completed と Error から Idle に戻るのは、再開（`r`）と、TUI の起動時にそのセッションの tmux ウィンドウが生きていた場合だけ。外部セッションを再開すると、deck のセッションとして取り込んでから再開する
+- Completed と Error から抜けるのは、再開（`r`）で Starting に、TUI の起動時にそのセッションの tmux ウィンドウが生きていた場合に Idle に、の 2 つだけ。ウィンドウが生きていた場合はプロセスを起動していないので Starting にしない。外部セッションを再開すると、deck のセッションとして取り込んでから再開する
+
+**起動の長引き**: 起動から 30 秒を超えても Starting のままの行は、store を書き換えず、読むとき（`session.ViewStarting`、`Session.Snapshot` が通す）に WaitingAction と理由「起動時の確認（フォルダの信頼など）が出ているか、hook が届いていない」で見せる。deck-status のプラグインが読み込まれない起動も、hook が届かないのでこう見える。TUI が動いていなくても `list` で同じに見え、`send`、`broadcast`、`restart` もこの見え方で判定する（入力欄が画面に見つからなければ断る）。本物の WaitingAction と理由の文で見分けずに済むよう、`wait_kind` に `launch` を付ける。起動の時刻の無い Starting の行は Starting のまま見せる
 
 **型**: `session.Status`
 

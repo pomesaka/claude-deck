@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"testing/quick"
@@ -36,6 +37,20 @@ func TestTypedText(t *testing.T) {
 				t.Errorf("TypedText(%q) = (%q, %v), want (%q, %v)", tt.screen, typed, found, tt.wantTyped, tt.wantFound)
 			}
 		})
+	}
+}
+
+// The folder trust dialog Claude Code shows before its prompt is not an empty
+// input box: a send must not type Enter into it, which would pick an answer.
+// testdata/trust_dialog.txt is the screen of Claude Code 2.1.345 (capture-pane -e,
+// 2026-12-11), with the folder path replaced.
+func TestTypedText_TrustDialog(t *testing.T) {
+	b, err := os.ReadFile("testdata/trust_dialog.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if typed, found := TypedText(string(b)); typed != "" || found {
+		t.Errorf("TypedText(trust dialog) = (%q, %v), want (\"\", false)", typed, found)
 	}
 }
 

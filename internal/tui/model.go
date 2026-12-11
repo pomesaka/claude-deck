@@ -103,9 +103,11 @@ type Model struct {
 	// viewSnaps[i] is a snapshot of visibleSessions()[i] and shares the same
 	// index space as m.cursor. Sorting or filtering changes must always be
 	// followed by refreshViewData() to keep this invariant.
-	viewSnaps      []session.Snapshot
-	selectedSnap   *session.Snapshot // snapshot for the selected session (nil = no selection)
-	attentionCount int               // sessions with Status.NeedsAttention() == true
+	viewSnaps    []session.Snapshot
+	selectedSnap *session.Snapshot // snapshot for the selected session (nil = no selection)
+	// stalledLaunches are the sessions noteStalledLaunches last found stalled.
+	stalledLaunches map[session.DeckSessionID]bool
+	attentionCount  int // sessions with Status.NeedsAttention() == true
 
 	// rate limits the sessions reported (Pro/Max subscribers only)
 	rateLimitsStatus ratelimits.Status
@@ -220,6 +222,21 @@ func newModel(mgr sessionManager, cfg *config.Config, ctx context.Context) Model
 	return m
 }
 
+// noteStalledLaunches records the sessions whose launch has stalled
+// (session.LaunchStalled) and reports whether one is new since the last call.
+func (m *Model) noteStalledLaunches() bool {
+	stalled := map[session.DeckSessionID]bool{}
+	isNew := false
+	for _, s := range m.sessions {
+		if s.LaunchStalled() {
+			stalled[s.ID] = true
+			isNew = isNew || !m.stalledLaunches[s.ID]
+		}
+	}
+	m.stalledLaunches = stalled
+	return isNew
+}
+
 // metadataTickMsg triggers periodic JSONL metadata refresh (low frequency).
 type metadataTickMsg struct{}
 
@@ -313,6 +330,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		debuglog.Printf("[tui] metadataTickMsg (event loop alive)")
 		go m.manager.RefreshFromJSONL()
 		cmds = append(cmds, metadataTickCmd(m.refreshInterval))
+		// WHY 起動が長引いたセッションが新たに現れたら取り直す: waiting_action に見えるのは時間が
+		// たったからで、hook も store の変化も来ない（session.ViewStarting）。境を越えた 1 回だけ取り直す。
+		if m.noteStalledLaunches() {
+			cmds = append(cmds, m.refreshSessions()...)
+			if m.selectedID != "" {
+				if spec := m.buildPreviewSpec(); spec.Display != "" {
+					m.rightPane.submitSpec(spec, m.currentRightPaneGeneration())
+				}
+			}
+		}
 
 	case RateLimitsUpdatedMsg:
 		m.rateLimitsStatus = msg.Status
@@ -537,7 +564,7 @@ func (m *Model) refreshViewData() {
 	// reflects the global state even when a filter is active.
 	count := 0
 	for _, s := range m.sessions {
-		if s.GetStatus().NeedsAttention() {
+		if s.ShownStatus().NeedsAttention() {
 			count++
 		}
 	}

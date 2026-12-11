@@ -115,12 +115,12 @@ Session の状態は store、JSONL、jj から組み立てる。項目ごとの�
   Manager.CreateSession()
     1. NewSession()           Session 構造体作成
     2. jj workspace 作成      (オプション) 隔離環境
-    3. store.Insert()         PID=0 で行を作成
+    3. store.Insert()         PID=0、Status: Starting（Codex は Idle）で行を作成
     4. tmux ウィンドウで claude を起動（--plugin-dir 付き）
     5. store.Update(PID)
        │
        ▼ Claude Code 起動
-  Hook: SessionStart         SessionChain に ID 追加
+  Hook: SessionStart         SessionChain に ID 追加、Starting から Idle へ
        │
        ▼ 対話中
   Hook: turn.start / tool.call   Status: Running

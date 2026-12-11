@@ -42,8 +42,9 @@ CLI は store と tmux を直接操作するので、TUI が起動していな�
   "alias": "alias で付けた表示用の名前（付けていなければ無い）",
   "repo_path": "リポジトリのルート",
   "work_dir": "Claude Code が動いているディレクトリ",
-  "status": "idle | running | subagent_running | waiting_approval | waiting_answer | waiting_action | completed | error",
-  "status_reason": "waiting_action のとき、利用者がすること。実行する `!` のコマンドか、API の誤りで止まったこと（ほかの状態では無い）",
+  "status": "starting | idle | running | subagent_running | waiting_approval | waiting_answer | waiting_action | completed | error",
+  "status_reason": "waiting_action のとき、利用者がすること。実行する `!` のコマンドか、API の誤りで止まったこと、起動が長引いていること（ほかの状態では無い）",
+  "wait_kind": "waiting_action のとき、何を待つかの種類。`command`（`!` のコマンド）、`api_error`（API の誤り）、`launch`（起動の長引き）。古い行では無いことがある",
   "claude_session_id": "Claude Code のセッション ID（まだ届いていなければ無い）",
   "session_chain": ["/clear をまたいだ Claude Code のセッション ID。古い順で、末尾が claude_session_id"],
   "forked_from": "フォークで作ったセッションの、分岐元の Claude Code のセッション ID（別のセッションの session_chain の要素。フォークでなければ無い）",
@@ -54,6 +55,7 @@ CLI は store と tmux を直接操作するので、TUI が起動していな�
 ```
 
 - `context` と `compactions` は、測っていなければ `null`（0 とは別）。`hints` は無ければ `[]`
+- `starting` は、claude-deck が Claude Code のプロセスを起動してから、起動を終えたと知らせる hook が届くまで。Codex のセッションは `starting` にならず、起動した時点で `idle` になる。`send`、`broadcast`、`restart` は打たない（断られる）。30 秒を超えて続くと `waiting_action` に見え、`wait_kind` が `launch` になり、`status_reason` に、起動時の確認（フォルダの信頼など）が出ているか、hook が届いていない旨が入る。そのときは利用者にウィンドウを開いて確かめるよう伝える
 - `hints` は `list` のたびに状態と測った値から出す。`context_full` は文脈が半分以上詰まったか compaction が走ったセッションで、きりのいい所で `clear` を打つ。`api_error` は API の誤りで止まったセッションで、SendMessage で何か送ると再開する。`stale` は 2 日動いていないセッションで、要らなければ `close` する。`unsaved` は `stale` のセッションのワークスペースに、未コミットの変更か push していないコミットがあるときに続けて出る。閉じる前に、入れるか要らないかを利用者に確かめる
 
 `tree` だけはテキストを返す。系譜をプログラムから読むときは、`list` の `session_chain` と `forked_from` を使う。
@@ -64,7 +66,7 @@ CLI は store と tmux を直接操作するので、TUI が起動していな�
 - 既定では jj ワークスペースを新しく作り、その中で起動する。jj リポジトリでないディレクトリはエラーになるので、`--no-workspace` を付けて直接起動する
 - `--prompt TEXT` で最初の指示を渡せる。長い指示や改行を含む指示は `--prompt -` にして標準入力から渡す。相手はこちらの会話を知らないので、目的、対象のファイル、終わったら何を返してほしいかを書く。付けなければ入力待ちで始まる
 - 作った後は `name` と `work_dir` を利用者に伝える
-- `new` は相手が指示に取りかかる前に戻り、そのときの `status` はもう `idle` になっている。指示の完了を待つときは、`running` になったのを見てから `idle` を待つ
+- `new` は相手が起動し終える前に戻り、そのときの `status` は `starting`（Codex なら `idle`）。`--prompt` を渡していても、起動を終えた時点で一度 `idle` になり、指示に取りかかると `running`、終えると `idle` になる。指示の完了は、`starting` か `idle` の後に `running` を見てから `idle` を待つ。`idle` だけを待つと、取りかかる前の `idle` を完了と読む
 - 新しいワークスペースは、既定では呼び出し元の作業コピーではなく `trunk()` の上に作られる（`jj git fetch` の後に `jj new trunk()`）。呼び出し元の未コミットの変更と、`trunk()` に入っていないコミットは相手に見えない
 - 相手に自分の変更の上で始めてほしいときは `--rev REV` を付ける。新しいワークスペースの `@` は REV の上の空の change になる（`jj new REV` と同じ）。REV は打ったディレクトリ（`--dir` があればそこ）で読む。相手に `jj new` を頼まない。相手の `jj new` は auto mode で止められることがある
 - 自分の作業中の変更を渡すときは、先に `jj commit` して `--rev @-` を渡す。作業コピー（どこかのワークスペースの `@`）は土台にできない。打った側がファイルを変えるたびに、相手のワークスペースが stale になるためだ

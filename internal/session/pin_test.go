@@ -16,6 +16,8 @@ func TestSortSessions_Pinned(t *testing.T) {
 		status Status
 		pinned bool
 		ago    time.Duration
+		// launchedAgo is how long before the test's now the process was launched.
+		launchedAgo time.Duration
 	}
 	tests := []struct {
 		name     string
@@ -25,55 +27,74 @@ func TestSortSessions_Pinned(t *testing.T) {
 		{
 			name: "no pins keeps the status order",
 			sessions: []in{
-				{"approve", StatusWaitingApproval, false, 0},
-				{"idle", StatusIdle, false, 0},
-				{"done", StatusCompleted, false, 0},
+				{"approve", StatusWaitingApproval, false, 0, 0},
+				{"idle", StatusIdle, false, 0, 0},
+				{"done", StatusCompleted, false, 0, 0},
 			},
 			want: []string{"done", "idle", "approve"},
 		},
 		{
 			name: "a wait for the user's action sorts with approvals, by time",
 			sessions: []in{
-				{"idle", StatusIdle, false, 0},
-				{"action-old", StatusWaitingAction, false, time.Hour},
-				{"approve-new", StatusWaitingApproval, false, time.Minute},
+				{"idle", StatusIdle, false, 0, 0},
+				{"action-old", StatusWaitingAction, false, time.Hour, 0},
+				{"approve-new", StatusWaitingApproval, false, time.Minute, 0},
 			},
 			want: []string{"idle", "action-old", "approve-new"},
 		},
 		{
 			name: "a newer wait for the user's action goes below an older approval",
 			sessions: []in{
-				{"idle", StatusIdle, false, 0},
-				{"approve-old", StatusWaitingApproval, false, time.Hour},
-				{"action-new", StatusWaitingAction, false, time.Minute},
+				{"idle", StatusIdle, false, 0, 0},
+				{"approve-old", StatusWaitingApproval, false, time.Hour, 0},
+				{"action-new", StatusWaitingAction, false, time.Minute, 0},
 			},
 			want: []string{"idle", "approve-old", "action-new"},
 		},
 		{
 			name: "a pinned finished session goes below an unpinned approval",
 			sessions: []in{
-				{"approve", StatusWaitingApproval, false, 0},
-				{"pinned-done", StatusCompleted, true, 0},
-				{"idle", StatusIdle, false, 0},
+				{"approve", StatusWaitingApproval, false, 0, 0},
+				{"pinned-done", StatusCompleted, true, 0, 0},
+				{"idle", StatusIdle, false, 0, 0},
 			},
 			want: []string{"idle", "approve", "pinned-done"},
 		},
 		{
 			name: "pinned sessions keep the status and time order among themselves",
 			sessions: []in{
-				{"pinned-approve", StatusWaitingApproval, true, 0},
-				{"pinned-idle-new", StatusIdle, true, time.Minute},
-				{"pinned-idle-old", StatusIdle, true, time.Hour},
-				{"done", StatusCompleted, false, 0},
+				{"pinned-approve", StatusWaitingApproval, true, 0, 0},
+				{"pinned-idle-new", StatusIdle, true, time.Minute, 0},
+				{"pinned-idle-old", StatusIdle, true, time.Hour, 0},
+				{"done", StatusCompleted, false, 0, 0},
 			},
 			want: []string{"done", "pinned-idle-old", "pinned-idle-new", "pinned-approve"},
+		},
+		{
+			name: "a launch sorts with running sessions: above idle, below waits",
+			sessions: []in{
+				{"approve", StatusWaitingApproval, false, 0, 0},
+				{"starting", StatusStarting, false, 0, 0},
+				{"idle", StatusIdle, false, 0, 0},
+			},
+			want: []string{"idle", "starting", "approve"},
+		},
+		{
+			name: "a launch stalled for an hour sorts with waits, by time",
+			sessions: []in{
+				{"idle", StatusIdle, false, 0, 0},
+				{"approve-new", StatusWaitingApproval, false, time.Minute, 0},
+				{"stalled", StatusStarting, false, time.Hour, time.Hour},
+			},
+			want: []string{"idle", "stalled", "approve-new"},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			list := make([]*Session, len(tt.sessions))
 			for i, s := range tt.sessions {
-				list[i] = &Session{Name: s.name, Status: s.status, Pinned: s.pinned, LastActivity: base.Add(-s.ago)}
+				launched := time.Now().Add(-s.launchedAgo)
+				list[i] = &Session{Name: s.name, Status: s.status, Pinned: s.pinned, LastActivity: base.Add(-s.ago), LaunchedAt: &launched}
 			}
 			sortSessions(list)
 			got := make([]string, len(list))

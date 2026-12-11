@@ -30,6 +30,11 @@ const (
 	StatusWaitingAction
 	StatusCompleted
 	StatusError
+	// StatusStarting: claude-deck has started the process, and nothing has come
+	// from it yet (no hook, no Codex activity). A launch that stays here past
+	// startingTimeout is shown as WaitingAction (ViewStarting): the runtime may
+	// be asking something before its prompt, such as whether to trust the folder.
+	StatusStarting
 )
 
 var statusInfo = map[Status]struct{ id, label string }{
@@ -42,6 +47,7 @@ var statusInfo = map[Status]struct{ id, label string }{
 	StatusWaitingAction:   {"waiting_action", "waiting for your action"},
 	StatusCompleted:       {"completed", "completed"},
 	StatusError:           {"error", "error"},
+	StatusStarting:        {"starting", "starting"},
 }
 
 func (s Status) String() string {
@@ -76,9 +82,13 @@ const (
 	WaitCommand WaitKind = "command"
 	// WaitAPIError: an API error ended the turn; anything sent resumes it.
 	WaitAPIError WaitKind = "api_error"
+	// WaitLaunch: the launch has heard nothing from its process for too long
+	// (ViewStarting). Derived when read; no hook passes it.
+	WaitLaunch WaitKind = "launch"
 )
 
-// WaitKindFromID parses a WaitKind as the hook passes it.
+// WaitKindFromID parses a WaitKind as the hook passes it. WaitLaunch is not
+// one: it is derived from the launch time, never reported.
 func WaitKindFromID(id string) (WaitKind, bool) {
 	switch k := WaitKind(id); k {
 	case WaitCommand, WaitAPIError:
@@ -97,7 +107,7 @@ type Wait struct {
 // IsLive reports whether the status is one of the activities of a running process.
 func (s Status) IsLive() bool {
 	switch s {
-	case StatusRunning, StatusWaitingApproval, StatusWaitingAnswer, StatusIdle, StatusSubagentRunning, StatusWaitingAction:
+	case StatusStarting, StatusRunning, StatusWaitingApproval, StatusWaitingAnswer, StatusIdle, StatusSubagentRunning, StatusWaitingAction:
 		return true
 	}
 	return false
@@ -250,6 +260,8 @@ type Session struct {
 	Compactions *int          `json:"-"`
 	// ActiveAt は hook が最後に何かを報告した時刻（store の active_at）。無ければ nil。
 	ActiveAt *time.Time `json:"-"`
+	// LaunchedAt は claude-deck が最後にプロセスを起動した時刻（store の launched_at）。無ければ nil。
+	LaunchedAt *time.Time `json:"-"`
 }
 
 // hasProcessLocked reports whether the session has a running process.
@@ -291,11 +303,21 @@ func (s *Session) Elapsed() time.Duration {
 	return time.Since(s.StartedAt)
 }
 
-// GetStatus returns the current session status safely.
-func (s *Session) GetStatus() Status {
+// ShownStatus returns the status the session is shown with: the stored one,
+// with a stalled launch shown as WaitingAction (ViewStarting). Decide what to
+// write to the store from the stored Status, not from this.
+func (s *Session) ShownStatus() Status {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.Status
+	return shownStatus(s.Status, s.LaunchedAt, time.Now())
+}
+
+// LaunchStalled reports whether the session is Starting and, its launch having
+// gone on too long, is shown as WaitingAction.
+func (s *Session) LaunchStalled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.Status == StatusStarting && shownStatus(s.Status, s.LaunchedAt, time.Now()) != s.Status
 }
 
 // SetCurrentTool updates the current tool name safely.
@@ -359,18 +381,22 @@ type Snapshot struct {
 	// ActiveAt is the last time the session's process reported anything
 	// through a hook, or nil.
 	ActiveAt *time.Time
+	// LaunchedAt is the last time claude-deck started the session's process, or nil.
+	LaunchedAt *time.Time
 }
 
 // LastMoved is the last time the session is known to have done anything: the
 // latest of its last hook, its transcript's last write, its finish and its
-// start. Zero when none is known.
+// start, and its last launch. Zero when none is known.
 // WHY NOT sortTimeOf に active_at を足す: sortTimeOf は一覧の並びと prune の順を決める。
 // active_at はターンごとに変わるので、足すと一覧の行が動き続ける。
 // 止まってからの長さを見る stale だけに使う。
 func (s Snapshot) LastMoved() time.Time {
 	t := sortTimeOf(s.LastActivity, s.FinishedAt, s.StartedAt)
-	if s.ActiveAt != nil && s.ActiveAt.After(t) {
-		t = *s.ActiveAt
+	for _, at := range []*time.Time{s.ActiveAt, s.LaunchedAt} {
+		if at != nil && at.After(t) {
+			t = *at
+		}
 	}
 	return t
 }
@@ -396,7 +422,10 @@ func (s Snapshot) WorkDir() string {
 	return s.Isolation.workDirOr(s.RepoPath)
 }
 
-// Snapshot returns a consistent, lock-free copy of the session state.
+// Snapshot returns a consistent, lock-free copy of the session state, as it is
+// shown: a stalled launch is WaitingAction (ViewStarting).
+// WHY ここで通す: list、send、restart、TUI はどれもここで Snapshot を取る。導いた状態が 1 か所で決まり、
+// TUI が動いていなくても CLI が同じ状態を見る。
 func (s *Session) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -454,7 +483,8 @@ func (s *Session) Snapshot() Snapshot {
 		snap.Compactions = new(*s.Compactions)
 	}
 	snap.ActiveAt = copyTimePtr(s.ActiveAt)
-	return snap
+	snap.LaunchedAt = copyTimePtr(s.LaunchedAt)
+	return ViewStarting(snap, time.Now())
 }
 
 // CurrentRuntimeID returns the active runtime session ID, or "" if none.
@@ -548,15 +578,15 @@ func (s *Session) isPinned() bool {
 //
 //	0: 外部セッション / Completed / Error / Unknown（非アクティブ）
 //	1: Idle
-//	2: Running / SubagentRunning
-//	3: WaitingApproval / WaitingAnswer / WaitingAction（要手動介入）
+//	2: Starting / Running / SubagentRunning
+//	3: WaitingApproval / WaitingAnswer / WaitingAction（要手動介入。長引いた Starting を含む）
 func (s *Session) sortGroup() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	switch s.Status {
+	switch shownStatus(s.Status, s.LaunchedAt, time.Now()) {
 	case StatusWaitingApproval, StatusWaitingAnswer, StatusWaitingAction:
 		return 3
-	case StatusRunning, StatusSubagentRunning:
+	case StatusStarting, StatusRunning, StatusSubagentRunning:
 		return 2
 	case StatusIdle:
 		return 1

@@ -32,9 +32,14 @@ func startTmux(t *testing.T) *tmux.Runner {
 // writes the next line typed into it to the returned file.
 func fakePrompt(t *testing.T, r *tmux.Runner, window DeckSessionID, prompt string) string {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "typed")
-	// printf reads \033 as the escape; the prompts here hold no single quote or %.
-	cmd := fmt.Sprintf(`printf '%s\n'; read l; printf %%s "$l" > %q; sleep 600`, strings.ReplaceAll(prompt, "\x1b", `\033`), out)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "typed")
+	// WHY ファイルから cat する: 採った画面（信頼の確認）は引用符も % も含み、printf の書式に入れられない。
+	screen := filepath.Join(dir, "screen")
+	if err := os.WriteFile(screen, []byte(prompt+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := fmt.Sprintf(`cat %q; read l; printf %%s "$l" > %q; sleep 600`, screen, out)
 	if err := r.NewWindow(string(window), tmux.WindowOpts{Command: cmd}); err != nil {
 		t.Fatal(err)
 	}
@@ -105,20 +110,29 @@ func TestSendStored_Sends(t *testing.T) {
 }
 
 func TestSendStored_Refuses(t *testing.T) {
+	trustDialog, err := os.ReadFile("../claudecode/testdata/trust_dialog.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	justNow, longAgo := time.Now(), time.Now().Add(-time.Hour)
 	tests := []struct {
-		name   string
-		status string
-		prompt string
-		self   DeckSessionID
-		want   error
+		name       string
+		status     string
+		launchedAt *time.Time
+		prompt     string
+		self       DeckSessionID
+		want       error
 	}{
-		{"running", "running", "❯ ", "", ErrSendBusy},
-		{"half-typed text", "idle", "❯ fix the", "", ErrSendHalfTyped},
-		{"this session", "idle", "❯ ", "abc", ErrSendSelf},
+		{"running", "running", nil, "❯ ", "", ErrSendBusy},
+		{"half-typed text", "idle", nil, "❯ fix the", "", ErrSendHalfTyped},
+		{"this session", "idle", nil, "❯ ", "abc", ErrSendSelf},
+		{"starting", "starting", &justNow, "❯ ", "", ErrSendBusy},
+		// Shown as waiting_action, so the screen decides: an Enter here would pick an answer.
+		{"a stalled launch on the trust dialog", "starting", &longAgo, string(trustDialog), "", ErrSendNoPrompt},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			st := sendStore(t, store.Record{Status: tt.status})
+			st := sendStore(t, store.Record{Status: tt.status, LaunchedAt: tt.launchedAt})
 			r := startTmux(t)
 			typed := fakePrompt(t, r, "abc", tt.prompt)
 			if _, sent, err := SendStored(st, r, tt.self, "anna-8cc7", "/clear", false); !errors.Is(err, tt.want) || sent {

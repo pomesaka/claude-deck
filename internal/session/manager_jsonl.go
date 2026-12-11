@@ -82,7 +82,11 @@ func (m *Manager) applyRuntimeActivityFromJSONL(sess *Session, ev usage.FileEven
 // Runtimes without hooks (Codex) report their status this way; the store stays the
 // only place the status is decided, as with `claude-deck hook status`.
 func (m *Manager) recordRuntimeStatus(sess *Session, status Activity) {
-	if sess.GetStatus() == status.Status() {
+	// WHY 見せる値でなく store の値で決める: 長引いた起動は WaitingAction に見えるが、store は Starting のまま。
+	sess.mu.RLock()
+	stored := sess.Status
+	sess.mu.RUnlock()
+	if stored == status.Status() {
 		return
 	}
 	if err := RecordHookStatus(m.store, sess.ID, status, Wait{}); err != nil {

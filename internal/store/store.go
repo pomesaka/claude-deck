@@ -77,6 +77,10 @@ type Record struct {
 	// LaunchingAt is set from the moment a launch (new / fork / resume) claims the
 	// row until its process has started.
 	LaunchingAt *time.Time
+	// LaunchedAt is the last time claude-deck started the session's process.
+	// Unlike LaunchingAt it stays after the launch: it times the Starting status.
+	// nil on rows not launched since the column existed.
+	LaunchedAt *time.Time
 	// Pinned keeps the session in the group at the bottom of the list.
 	Pinned bool
 
@@ -126,7 +130,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 	compactions                 INTEGER,
 	wait_kind                   TEXT NOT NULL DEFAULT '',
 	active_at                   INTEGER,
-	claude_args                 TEXT NOT NULL DEFAULT '[]'
+	claude_args                 TEXT NOT NULL DEFAULT '[]',
+	launched_at                 INTEGER
 );`
 
 // Values of the isolation column.
@@ -167,13 +172,14 @@ var addedColumns = []struct{ name, ddl string }{
 	{"wait_kind", "wait_kind TEXT NOT NULL DEFAULT ''"},
 	{"active_at", "active_at INTEGER"},
 	{"claude_args", "claude_args TEXT NOT NULL DEFAULT '[]'"},
+	{"launched_at", "launched_at INTEGER"},
 }
 
 const columns = `id, name, repo_path, repo_name, workspace_path, workspace_name, sub_project_dir,
 	session_chain, status, finished_at, pid, error_message, terminal_title, bookmark_name,
 	last_jj_revision, last_jj_parent_revision, prompt, permission_mode, started_at, last_activity,
 	closing_at, launching_at, forked_from, alias, pinned, isolation, status_reason,
-	context_tokens, context_window, compactions, wait_kind, active_at, claude_args`
+	context_tokens, context_window, compactions, wait_kind, active_at, claude_args, launched_at`
 
 // upsert writes one row: it inserts it, or, when the ID exists, updates the
 // columns this binary knows.
@@ -454,6 +460,7 @@ func (t *Tx) Put(r Record) error {
 		r.LastJJRevision, r.LastJJParentRevision, r.Prompt, r.PermissionMode, unixNano(r.StartedAt), unixNano(r.LastActivity),
 		nullableTime(r.ClosingAt), nullableTime(r.LaunchingAt), r.ForkedFrom, r.Alias, r.Pinned, r.Isolation, r.StatusReason,
 		nullableInt(r.ContextTokens), nullableInt(r.ContextWindow), nullableInt(r.Compactions), r.WaitKind, nullableTime(r.ActiveAt), string(argsJSON),
+		nullableTime(r.LaunchedAt),
 	)
 	return err
 }
@@ -499,6 +506,7 @@ func scanAll(rows *sql.Rows) ([]Record, error) {
 			contextWindow           sql.NullInt64
 			compactions             sql.NullInt64
 			activeAt                sql.NullInt64
+			launchedAt              sql.NullInt64
 		)
 		if err := rows.Scan(
 			&r.ID, &r.Name, &r.RepoPath, &r.RepoName, &r.WorkspacePath, &r.WorkspaceName, &r.SubProjectDir,
@@ -506,6 +514,7 @@ func scanAll(rows *sql.Rows) ([]Record, error) {
 			&r.LastJJRevision, &r.LastJJParentRevision, &r.Prompt, &r.PermissionMode, &startedAt, &lastActivity,
 			&closingAt, &launchingAt, &r.ForkedFrom, &r.Alias, &r.Pinned, &r.Isolation, &r.StatusReason,
 			&contextTokens, &contextWindow, &compactions, &r.WaitKind, &activeAt, &argsJSON,
+			&launchedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -533,6 +542,7 @@ func scanAll(rows *sql.Rows) ([]Record, error) {
 		r.ContextWindow = intPtr(contextWindow)
 		r.Compactions = intPtr(compactions)
 		r.ActiveAt = timePtr(activeAt)
+		r.LaunchedAt = timePtr(launchedAt)
 		out = append(out, r)
 	}
 	return out, rows.Err()

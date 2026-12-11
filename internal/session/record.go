@@ -56,6 +56,7 @@ func (s *Session) recordLocked() store.Record {
 		r.Compactions = new(*s.Compactions)
 	}
 	r.ActiveAt = copyTimePtr(s.ActiveAt)
+	r.LaunchedAt = copyTimePtr(s.LaunchedAt)
 	isolationToRecord(&r, s.Isolation)
 	return r
 }
@@ -104,6 +105,7 @@ func (s *Session) applyControlRecordLocked(r store.Record) {
 		s.Compactions = new(*r.Compactions)
 	}
 	s.ActiveAt = copyTimePtr(r.ActiveAt)
+	s.LaunchedAt = copyTimePtr(r.LaunchedAt)
 }
 
 // applyProjectionRecordLocked copies the fields the TUI projects from JSONL
