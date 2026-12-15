@@ -68,6 +68,7 @@ jq -c . /tmp/cdv/new1.json
 - `new` は数秒かかる。`tmux -L cdverify capture-pane -p -t cli` に `rc=0` が出てから JSON を読む。TUI の一覧に新しい行が出るのは、さらに次の更新（5 秒ごと）の後。
 - `close` と `list` は tmux の外から打ってよい。`cli.sh` は呼び出し側の `TMUX` を引き継ぐので、claude-deck のセッションの中から `new`、`send`、`clear` を打つと、利用者のふだんの tmux サーバーへ向く。打つ前に `export TMUX="$(tmux -L cdverify display-message -p '#{socket_path}'),0,0"` で隔てたサーバーに向ける（`rerun.sh` は台本に同じ値を渡す）
 - `clear` を試すには入力欄を描く偽の claude が要る（偽の claude の画面には `❯` が無く、いつも「prompt was not found」で断る）。`printf '#!/bin/sh\nprintf "❯ \\n"\nread l\nprintf %%s "$l" > /tmp/cdv/typed-$CLAUDE_DECK_SESSION_ID\nexec sleep 600\n' > /tmp/cdv/bin/claude-prompt` と `chmod +x /tmp/cdv/bin/claude-prompt` で作り、`config.toml` の `claude` をそれに向けてから `new` を打つ。送られた行は `/tmp/cdv/typed-<deck ID>` に出る
+- `claude-deck restart` と `r` は、偽の HOME に会話の記録（JSONL）が無いと `the session has no conversation to resume` で断る。restart は入力欄も画面で確かめるので、`claude-prompt` で起動したうえで、`P=/tmp/cdv/home/.claude/projects/$(echo /private/tmp/cdv/jjrepo | tr /. --)` に `{"type":"user","cwd":"/private/tmp/cdv/jjrepo","sessionId":"<ID>","timestamp":"…","message":{"role":"user","content":"hello"}}` の 1 行を `$P/<ID>.jsonl` として置く
 - 起動の引数の区切りは `/tmp/cdv/claude-args/` で見る。偽の claude が、起動のたびに引数を 1 つずつ `[ ]` で囲んで 1 ファイルに書く。画面の `fake claude args:` は空白でつなぐので、改行や空白を含む引数の境目が分からない。
 - プロジェクトの `claude_args` を入れるには `/tmp/cdv/cli.sh project args /tmp/cdv/jjrepo -- --add-dir /tmp/cdv/extra` を打つ。隔てた `config.toml` に書かれる。
 - `cli` の `zsh -f` の PATH には `rg` が無い。出力はファイルに書き出し、tmux の外で読む。
@@ -96,7 +97,7 @@ README の画面のように本物の Claude Code が要るときは、HOME を�
   exec "$HOME/.local/bin/claude" --setting-sources project,local --append-system-prompt "Answer in Japanese." "$@"
   ```
 - 作業フォルダごとに最初の起動で trust のダイアログが出る。`tmux -L cdverify send-keys -t cdverify:<deck ID> Down` の後、別の呼び出しで `Enter` を送る。trust は本物の `~/.claude.json` に書かれる。`--no-workspace` で同じ `/tmp/cdv/jjrepo` を使い回すと、ダイアログは 1 回で済む
-- deck-status のステータスの移り変わりは、`/tmp/cdv/cli.sh list | jq -c '.[] | {name,status,status_reason}'` を 2 秒ごとに打って見る。TUI の ● の色は `capture-pane -p -e` の前景色で見分ける（running は `38;5;36`、idle は `38;5;102`、承認と質問と操作の待ちは `38;5;137`、終了は `38;5;237`）
+- deck-status のステータスの移り変わりは、`/tmp/cdv/cli.sh list | jq -c '.[] | {name,status,status_reason}'` を 2 秒ごとに打って見る。TUI の ● の色は `capture-pane -p -e` の前景色で見分ける（starting は `38;5;60`（30 秒を超えると待ちの `38;5;137`）、running は `38;5;36`、idle は `38;5;102`、承認と質問と操作の待ちは `38;5;137`、終了は `38;5;237`）
 - TUI のデバッグのログは、`run.sh` が `env -i` で `CLAUDE_DECK_DEBUG` を落とすので、`sed 's#FD_DELAY=#CLAUDE_DECK_DEBUG=/tmp/cdv/debug.log FD_DELAY=#' /tmp/cdv/run.sh > /tmp/cdv/run-debug.sh` と `chmod +x /tmp/cdv/run-debug.sh` で作った `run-debug.sh` で起動して取る
 - 個人の設定と言語の指示は、`--setting-sources project,local` と `--append-system-prompt` で外す。認証の要る道具は HOME を変えずに、画面に出る個人の設定だけを外す
 - HOME と PATH を本物に戻し、`--setting-sources project,local` で起動しても、v2.1.332 では `Not logged in` で止まった（2026-11-25）。認証の通し方が分かるまで、この節の手順では起動の先へ進めない
@@ -166,6 +167,7 @@ sh .claude/skills/verify/rerun.sh /tmp/cdv ~/.claude/tmp/claude-deck-flows/01-cr
   - `set -eu` で書き、期待した結果を自分で調べて（`rg -q`、`[ ... ]`）、外れたら 0 以外で終える。終了コードだけで `ok` と `FAIL` を決めるので、画面を保存するだけの台本は壊れていても `ok` になる
   - `"$DIR/cli.sh"` と `tmux -L "$SOCK"` で書く。`DIR`、`SOCK`、`TMUX` は `rerun.sh` が渡す
   - セッションを作るところから書く（作る台本を先に並べる）。偽の claude を差し替えるとき（`claude-prompt` など）は、台本の中で `config.toml` を書き換える
+  - 時計を待つ台本（starting の 30 秒など）は、電源をつないで流す。バッテリーで機械がスリープすると、待ちが数百秒ずれる
   - TUI を確かめる台本は、自分で `"$DIR/tmux.sh" -L "$SOCK" new-session -d -s run -x 160 -y 40 "$DIR/run.sh; sleep 600"` を打って起動する
 - 台本は、作業フォルダが消えても残るよう `~/.claude/tmp/claude-deck-flows/` に置き、報告に流すコマンドを書く
 

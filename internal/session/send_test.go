@@ -24,6 +24,7 @@ func TestCheckSend(t *testing.T) {
 		{"completed", "t", OriginDeck, StatusCompleted, empty, ErrSendBusy},
 		{"error", "t", OriginDeck, StatusError, empty, ErrSendBusy},
 		{"unknown", "t", OriginDeck, StatusUnknown, empty, ErrSendBusy},
+		{"starting", "t", OriginDeck, StatusStarting, empty, ErrSendBusy},
 		{"half-typed text", "t", OriginDeck, StatusIdle, InputBox{Found: true, Typed: "fix the"}, ErrSendHalfTyped},
 		{"no prompt on the screen", "t", OriginDeck, StatusIdle, InputBox{}, ErrSendNoPrompt},
 		{"self while idle", "self", OriginDeck, StatusIdle, empty, ErrSendSelf},

@@ -37,6 +37,9 @@ func TestApplyHookStatus(t *testing.T) {
 		{"leaving the wait for idle clears the reason", "waiting_action", r1, ActivityIdle, "", "idle", "", true},
 		{"a reason with another activity is dropped", "running", "", ActivityIdle, r1, "idle", "", true},
 		{"completed is not made to wait", "completed", "", ActivityWaitingAction, r1, "completed", "", false},
+		{"starting to idle", "starting", "", ActivityIdle, "", "idle", "", true},
+		{"starting to running (a first instruction was passed)", "starting", "", ActivityRunning, "", "running", "", true},
+		{"starting to waiting action keeps the reason", "starting", "", ActivityWaitingAction, r1, "waiting_action", r1, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -109,7 +112,7 @@ func TestStatusReasonOnlyWhileWaitingAction(t *testing.T) {
 		{"exited", StatusWaitingAction, func(r *store.Record) { applyExited(r, nil, func(string) bool { return true }, now) }},
 		{"error", StatusWaitingAction, func(r *store.Record) { setError(r, "boom", now) }},
 		{"adopted", StatusWaitingAction, func(r *store.Record) { markAdopted(r, now) }},
-		{"resume", StatusCompleted, func(r *store.Record) { _ = beginResume(r, now) }},
+		{"resume", StatusCompleted, func(r *store.Record) { _ = beginResume(r, now, true) }},
 		{"revive", StatusCompleted, func(r *store.Record) { reviveForLiveWindow(r, 1) }},
 		{"abort resume", StatusIdle, func(r *store.Record) { abortResume(r, now) }},
 	}
@@ -233,23 +236,55 @@ func deref(n *int) any {
 	return *n
 }
 
-func TestMarkActive(t *testing.T) {
+// heardFromProcess is what every hook entry applies: it stamps a live row,
+// and the first word from a Starting process ends the wait as Idle.
+func TestHeardFromProcess(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	tests := []struct {
-		name   string
-		status string
-		want   *time.Time
+		name       string
+		status     string
+		reason     string
+		wantStatus string
+		wantReason string
+		wantActive *time.Time
 	}{
-		{"a live row", "idle", &now},
+		{"a live row", "idle", "", "idle", "", &now},
+		{"a starting row becomes idle", "starting", "", "idle", "", &now},
+		{"another live status is kept", "running", "", "running", "", &now},
+		{"a waiting row keeps its wait", "waiting_action", "r", "waiting_action", "r", &now},
+		{"a finished row is left as is", "completed", "", "completed", "", nil},
+		{"an unknown status is left as is", "bogus", "", "bogus", "", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := store.Record{ID: "s", Status: tt.status, StatusReason: tt.reason}
+			heardFromProcess(&r, now)
+			if r.Status != tt.wantStatus || r.StatusReason != tt.wantReason || !reflect.DeepEqual(r.ActiveAt, tt.wantActive) {
+				t.Errorf("got (%q, %q, %v), want (%q, %q, %v)", r.Status, r.StatusReason, r.ActiveAt, tt.wantStatus, tt.wantReason, tt.wantActive)
+			}
+		})
+	}
+}
+
+// markActive only stamps: context, which may arrive while a trust prompt is
+// up, does not end a launch.
+func TestMarkActive(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		status     string
+		wantActive *time.Time
+	}{
+		{"a starting row stays starting", "starting", &now},
+		{"a live row", "running", &now},
 		{"a finished row is left as is", "completed", nil},
-		{"an unknown status is left as is", "bogus", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := store.Record{ID: "s", Status: tt.status}
 			markActive(&r, now)
-			if !reflect.DeepEqual(r.ActiveAt, tt.want) {
-				t.Errorf("ActiveAt = %v, want %v", r.ActiveAt, tt.want)
+			if r.Status != tt.status || !reflect.DeepEqual(r.ActiveAt, tt.wantActive) {
+				t.Errorf("got (%q, %v), want (%q, %v)", r.Status, r.ActiveAt, tt.status, tt.wantActive)
 			}
 		})
 	}
@@ -392,30 +427,34 @@ func TestBeginResume(t *testing.T) {
 	recentClose := now.Add(-time.Second)
 	staleClose := now.Add(-closingTimeout - time.Second)
 	tests := []struct {
-		name    string
-		rec     store.Record
-		wantErr bool
+		name string
+		rec  store.Record
+		// reportsLaunch: whether the runtime tells the deck that its launch is over.
+		reportsLaunch bool
+		wantErr       bool
+		wantStatus    string
 	}{
-		{"completed session resumes", store.Record{ID: "s", Status: "completed", FinishedAt: &now, PID: 9}, false},
-		{"error session resumes", store.Record{ID: "s", Status: "error", ErrorMessage: "gone", PID: 9}, false},
-		{"running session cannot resume", store.Record{ID: "s", Status: "running"}, true},
-		{"idle session cannot resume", store.Record{ID: "s", Status: "idle"}, true},
-		{"unknown status cannot resume", store.Record{ID: "s", Status: "bogus"}, true},
-		{"session being closed cannot resume", store.Record{ID: "s", Status: "completed", ClosingAt: &recentClose}, true},
-		{"stale close from a crashed process does not block resume", store.Record{ID: "s", Status: "completed", ClosingAt: &staleClose}, false},
+		{"completed session resumes", store.Record{ID: "s", Status: "completed", FinishedAt: &now, PID: 9}, true, false, "starting"},
+		{"error session resumes", store.Record{ID: "s", Status: "error", ErrorMessage: "gone", PID: 9}, true, false, "starting"},
+		{"a runtime that does not report its launch resumes idle", store.Record{ID: "s", Status: "completed", FinishedAt: &now, PID: 9}, false, false, "idle"},
+		{"running session cannot resume", store.Record{ID: "s", Status: "running"}, true, true, ""},
+		{"idle session cannot resume", store.Record{ID: "s", Status: "idle"}, true, true, ""},
+		{"unknown status cannot resume", store.Record{ID: "s", Status: "bogus"}, true, true, ""},
+		{"session being closed cannot resume", store.Record{ID: "s", Status: "completed", ClosingAt: &recentClose}, true, true, ""},
+		{"stale close from a crashed process does not block resume", store.Record{ID: "s", Status: "completed", ClosingAt: &staleClose}, true, false, "starting"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := tt.rec
-			err := beginResume(&r, now)
+			err := beginResume(&r, now, tt.reportsLaunch)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
 			}
 			if err != nil {
 				return
 			}
-			if r.Status != "idle" || r.FinishedAt != nil || r.ErrorMessage != "" || r.PID != 0 || r.ClosingAt != nil ||
-				r.LaunchingAt == nil || !r.LaunchingAt.Equal(now) {
+			if r.Status != tt.wantStatus || r.FinishedAt != nil || r.ErrorMessage != "" || r.PID != 0 || r.ClosingAt != nil ||
+				r.LaunchingAt == nil || !r.LaunchingAt.Equal(now) || r.LaunchedAt == nil || !r.LaunchedAt.Equal(now) {
 				t.Errorf("after resume: %+v", r)
 			}
 		})
@@ -438,7 +477,7 @@ func TestMarkAdopted(t *testing.T) {
 	if r.Status != "completed" || r.FinishedAt == nil || !r.FinishedAt.Equal(now) {
 		t.Errorf("after markAdopted: %+v", r)
 	}
-	if err := beginResume(&r, now); err != nil {
+	if err := beginResume(&r, now, true); err != nil {
 		t.Errorf("beginResume on an adopted row: %v", err)
 	}
 }
@@ -456,6 +495,7 @@ func TestReviveForLiveWindow(t *testing.T) {
 		{"error row is revived", store.Record{ID: "s", Status: "error", ErrorMessage: "gone", FinishedAt: &now}, true, "idle", 11},
 		{"running row is left as is", store.Record{ID: "s", Status: "running", PID: 7}, false, "running", 7},
 		{"idle row being launched is left as is", store.Record{ID: "s", Status: "idle", LaunchingAt: &now}, false, "idle", 0},
+		{"starting row is left as is", store.Record{ID: "s", Status: "starting", LaunchedAt: &now, PID: 7}, false, "starting", 7},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -503,18 +543,24 @@ func TestRecordWorkspaceRemoved(t *testing.T) {
 // row has nothing to end, and a status this version does not know is left alone.
 func TestVanished(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
+	launching := now.Add(-time.Second)
 	tests := []struct {
-		status string
-		want   bool
+		name        string
+		status      string
+		launchingAt *time.Time
+		want        bool
 	}{
-		{"idle", true},
-		{"running", true},
-		{"completed", false},
-		{"bogus", false},
+		{"idle", "idle", nil, true},
+		{"running", "running", nil, true},
+		{"starting with its launch over", "starting", nil, true},
+		{"starting while being launched", "starting", &launching, false},
+		{"completed", "completed", nil, false},
+		{"bogus", "bogus", nil, false},
 	}
 	for _, tt := range tests {
-		if got := vanished(store.Record{ID: "s", Status: tt.status}, now); got != tt.want {
-			t.Errorf("vanished(%s) = %v, want %v", tt.status, got, tt.want)
+		r := store.Record{ID: "s", Status: tt.status, LaunchingAt: tt.launchingAt}
+		if got := vanished(r, now); got != tt.want {
+			t.Errorf("vanished(%s) = %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }

@@ -141,10 +141,35 @@ func applyContextOnSessionStart(r *store.Record, source string) {
 	}
 }
 
-// markActive records that the session's process reported something through a
-// hook at now. A row that is not live is left as is: a hook delivered after the
+// leaveStarting ends a launch's wait: the process has said something, so a
+// Starting row becomes Idle. It is applied through heardFromProcess;
+// RecordHookStatus applies the activity first, so the row is no longer
+// Starting there.
+// WHY claude_session_id の有無で抜けを決めない: restart と再開では前の ID が最初から入っている。
+// WHY NOT 前のプロセスの遅れた hook を見分ける: hook は deck ID しか持たず、見分けるには起動ごとの印が要る。
+// restart は前のプロセスをウィンドウごと止めてから起動するので、遅れて届くのは止める前に出た hook に限られる。
+func leaveStarting(r *store.Record) {
+	if status, _ := StatusFromID(r.Status); status == StatusStarting {
+		setStatus(r, StatusIdle)
+	}
+}
+
+// heardFromProcess records that the session's process reported its state (the
+// status and session-start hooks) at now: it ends a launch's wait and stamps
+// the row (markActive).
+// WHY status と session-start だけ: どちらも Claude Code の本体のイベント（turn と classic.SessionStart）で、
+// 信頼の確認の間に SessionStart が届かないことは確かめた。context と rate-limits は deckmod の Mod の
+// session.measure から届き、確認の間に届くかを確かめていない。届くなら、確認が出たまま Idle に見え、
+// 起動の長引きが働かない。
+func heardFromProcess(r *store.Record, now time.Time) {
+	leaveStarting(r)
+	markActive(r, now)
+}
+
+// markActive stamps the row with now, the last time its process reported
+// something. A row that is not live is left as is: a hook delivered after the
 // exit was recorded did not come from a moving session.
-// WHY 新しい列: store の last_activity は TUI が終わるときにしか書かれず（sortTimeOf の WHY）、
+// WHY 新しい列 active_at: store の last_activity は TUI が終わるときにしか書かれず（sortTimeOf の WHY）、
 // TUI を動かしたままの CLI の list からは、動いているセッションも古く見える。hook はターンの
 // 始まりと終わりごとに store を書くので、その時刻を写す。
 func markActive(r *store.Record, now time.Time) {
@@ -220,10 +245,19 @@ func beginClose(r *store.Record, now time.Time) error {
 	return nil
 }
 
-// beginLaunch marks the row as being launched. Insert a new row with it set, or
-// call beginResume, before starting the process.
-func beginLaunch(r *store.Record, now time.Time) {
+// beginLaunch marks the row as being launched. A runtime that reportsLaunch
+// leaves it Starting until its process is first heard from (heardFromProcess);
+// any other runtime's row is Idle at once, as nothing would end the wait.
+// Insert a new row with it set, or call beginResume, before starting the process.
+// WHY プロセスの起動の前に Starting にする: 起動の直後に届いた hook の状態を、後から上書きしない。
+func beginLaunch(r *store.Record, now time.Time, reportsLaunch bool) {
+	if reportsLaunch {
+		setStatus(r, StatusStarting)
+	} else {
+		setStatus(r, StatusIdle)
+	}
 	r.LaunchingAt = &now
+	r.LaunchedAt = &now
 	r.PID = 0
 }
 
@@ -234,10 +268,10 @@ func finishLaunch(r *store.Record, pid int) {
 	r.LaunchingAt = nil
 }
 
-// beginResume moves a finished session back to Idle before its process starts.
+// beginResume moves a finished session back to a launch (beginLaunch) before its process starts.
 // It fails unless the session is finished, so two resumes of the same session
 // cannot both start a process.
-func beginResume(r *store.Record, now time.Time) error {
+func beginResume(r *store.Record, now time.Time, reportsLaunch bool) error {
 	status, ok := StatusFromID(r.Status)
 	if !ok || !status.IsTerminal() {
 		return fmt.Errorf("session %s is not finished (status %s)", r.ID, r.Status)
@@ -245,11 +279,10 @@ func beginResume(r *store.Record, now time.Time) error {
 	if closingActive(*r, now) {
 		return fmt.Errorf("%w: %s", ErrClosing, r.ID)
 	}
-	setStatus(r, StatusIdle)
 	r.FinishedAt = nil
 	r.ErrorMessage = ""
 	r.ClosingAt = nil
-	beginLaunch(r, now)
+	beginLaunch(r, now, reportsLaunch)
 	return nil
 }
 
@@ -269,6 +302,7 @@ func markAdopted(r *store.Record, now time.Time) {
 
 // reviveForLiveWindow sets a finished row back to Idle because its tmux window,
 // running as pid, is alive. A row that is not finished is left as is.
+// WHY Starting にしない: claude-deck はプロセスを起動しておらず、プロセスはとうに動いている。
 func reviveForLiveWindow(r *store.Record, pid int) (changed bool) {
 	status, ok := StatusFromID(r.Status)
 	if !ok || !status.IsTerminal() {

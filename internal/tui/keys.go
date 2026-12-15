@@ -234,7 +234,7 @@ func (m *Model) findNextAttentionSession() int {
 	}
 	for i := 1; i <= n; i++ {
 		idx := (m.cursor + i) % n
-		if visible[idx].GetStatus().NeedsAttention() {
+		if visible[idx].ShownStatus().NeedsAttention() {
 			return idx
 		}
 	}

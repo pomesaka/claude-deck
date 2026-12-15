@@ -122,6 +122,9 @@ func sessionStatusIcon(snap session.Snapshot) string {
 		return unmanagedIconStyle.Render("●")
 	}
 	switch snap.Status {
+	case session.StatusStarting:
+		// FIXME: 色は pomesaka の答え待ち。決まるまで、知らない状態と同じ薄い色にする。
+		return dimStyle.Render("●")
 	case session.StatusRunning:
 		return statusRunningStyle.Render("●")
 	case session.StatusIdle:
@@ -330,6 +333,9 @@ func renderSessionItem(snap session.Snapshot, selected bool, width int) string {
 	switch {
 	case snap.Origin == session.OriginExternal:
 		statusIcon = selBg(unmanagedIconStyle, selected).Render("●")
+	case snap.Status == session.StatusStarting:
+		// FIXME: 色は pomesaka の答え待ち（sessionStatusIcon と同じ）。
+		statusIcon = selBg(dimStyle, selected).Render("●")
 	case snap.Status == session.StatusRunning:
 		statusIcon = selBg(statusRunningStyle, selected).Render("●")
 	case snap.Status == session.StatusIdle:

@@ -322,7 +322,7 @@ func (m *Manager) startNewSession(sess *Session, workDir string, spec agentrunti
 	sess.mu.RLock()
 	rec := sess.recordLocked()
 	sess.mu.RUnlock()
-	beginLaunch(&rec, time.Now())
+	beginLaunch(&rec, time.Now(), m.runtime().Provider().ReportsLaunch())
 	if err := m.store.Insert(rec); err != nil {
 		return fmt.Errorf("saving session: %w", err)
 	}
@@ -518,7 +518,7 @@ func (m *Manager) ResumeSession(ctx context.Context, sessionID DeckSessionID) er
 	// beginResume moves the row out of the finished state, so a second resume
 	// from another process fails here instead of starting a second window.
 	rec, err := m.store.Update(string(sessionID), func(r *store.Record) error {
-		return beginResume(r, time.Now())
+		return beginResume(r, time.Now(), m.runtime().Provider().ReportsLaunch())
 	})
 	if err != nil {
 		return err

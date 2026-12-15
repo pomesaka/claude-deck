@@ -10,6 +10,15 @@ const (
 	ProviderCodex  Provider = "codex"
 )
 
+// ReportsLaunch reports whether the runtime tells the deck that a launch is
+// over: Claude Code does, through the deck-status plugin's hooks.
+// WHY Codex は false: Codex には hook が無い。会話の記録（rollout）が最初の入力の前に作られるか、
+// resume の起動で書かれるかは確かめていない（2026-12-12、手元の codex は本体のバイナリが無く動かせなかった）。
+// 便りの届かない起動を Starting にすると、入力を待っていても 30 秒後に起動の長引きに見える。
+func (p Provider) ReportsLaunch() bool {
+	return p == ProviderClaude
+}
+
 // LaunchMode describes how the runtime process should start.
 type LaunchMode int
 

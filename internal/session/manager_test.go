@@ -407,8 +407,11 @@ func TestCreateSession_WritesStoreBeforeReturning(t *testing.T) {
 	sess := createPlainSession(t, m)
 
 	r := mustGet(t, m.store, sess.ID)
-	if r.Status != StatusIdle.ID() {
-		t.Errorf("Status = %q, want idle", r.Status)
+	if r.Status != StatusStarting.ID() || r.LaunchedAt == nil || r.LaunchingAt != nil {
+		t.Errorf("Status = %q launched_at = %v launching_at = %v, want starting with a launch time and no launch in progress", r.Status, r.LaunchedAt, r.LaunchingAt)
+	}
+	if got := sess.Snapshot().Status; got != StatusStarting {
+		t.Errorf("in-memory status = %v, want starting", got)
 	}
 	if r.PID != be.windows[sess.ID] || r.PID == 0 {
 		t.Errorf("PID = %d, want the window PID %d", r.PID, be.windows[sess.ID])
@@ -465,9 +468,13 @@ func TestProcessOpts_WithoutDeckCommand(t *testing.T) {
 	}
 }
 
+// The session is still starting (no hook came): its launch is over, so it closes.
 func TestKill(t *testing.T) {
 	m, be := newTestManager(t)
 	sess := createPlainSession(t, m)
+	if got := mustGet(t, m.store, sess.ID).Status; got != StatusStarting.ID() {
+		t.Fatalf("status before Kill = %q, want starting", got)
+	}
 
 	if _, err := m.Kill(sess.ID); err != nil {
 		t.Fatalf("Kill: %v", err)
@@ -479,7 +486,7 @@ func TestKill(t *testing.T) {
 	if be.IsActive(sess.ID) {
 		t.Error("window still alive after Kill")
 	}
-	if got := m.GetSession(sess.ID).GetStatus(); got != StatusCompleted {
+	if got := m.GetSession(sess.ID).ShownStatus(); got != StatusCompleted {
 		t.Errorf("in-memory status = %v, want Completed", got)
 	}
 }
@@ -690,7 +697,7 @@ func TestRestart(t *testing.T) {
 		wantStatus   Status
 		wantAlive    bool
 	}{
-		{name: "resumes the newest conversation in the kept workspace", wantStatus: StatusIdle, wantAlive: true},
+		{name: "resumes the newest conversation in the kept workspace", wantStatus: StatusStarting, wantAlive: true},
 		{name: "refused while another process closes", othersClosing: true, wantErr: ErrClosing, wantStatus: StatusIdle, wantAlive: true},
 		{name: "refused before stopping when no conversation has a message", noTranscript: true, wantErr: ErrNoConversation, wantStatus: StatusIdle, wantAlive: true},
 		{name: "a failed resume leaves it finished", startErr: errors.New("tmux is gone"), wantErr: errAny, wantStatus: StatusCompleted},
@@ -919,8 +926,9 @@ func TestResumeSession(t *testing.T) {
 		t.Fatalf("ResumeSession: %v", err)
 	}
 	r := mustGet(t, m.store, sess.ID)
-	if r.Status != StatusIdle.ID() || r.FinishedAt != nil || r.PID != be.windows[sess.ID] {
-		t.Errorf("after resume: status=%q finished=%v pid=%d window pid=%d", r.Status, r.FinishedAt, r.PID, be.windows[sess.ID])
+	if r.Status != StatusStarting.ID() || r.FinishedAt != nil || r.PID != be.windows[sess.ID] || r.LaunchedAt == nil || r.LaunchingAt != nil {
+		t.Errorf("after resume: status=%q finished=%v pid=%d window pid=%d launched=%v launching=%v",
+			r.Status, r.FinishedAt, r.PID, be.windows[sess.ID], r.LaunchedAt, r.LaunchingAt)
 	}
 	if args := be.started[len(be.started)-1].Args; !slices.Contains(args, "claude-1") {
 		t.Errorf("resume args %v lack the Claude session ID", args)
@@ -988,11 +996,11 @@ func TestResumeSession_AdoptsExternalSession(t *testing.T) {
 		t.Fatalf("ResumeSession: %v", err)
 	}
 	r := mustGet(t, m.store, "ext")
-	if r.Status != StatusIdle.ID() || r.PID != be.windows["ext"] {
+	if r.Status != StatusStarting.ID() || r.PID != be.windows["ext"] {
 		t.Errorf("adopted session: status=%q pid=%d", r.Status, r.PID)
 	}
-	if got := m.GetSession("ext").Snapshot(); got.Status != StatusIdle || got.Origin != OriginDeck {
-		t.Errorf("in-memory status, origin = %v, %v; want Idle, Deck", got.Status, got.Origin)
+	if got := m.GetSession("ext").Snapshot(); got.Status != StatusStarting || got.Origin != OriginDeck {
+		t.Errorf("in-memory status, origin = %v, %v; want Starting, Deck", got.Status, got.Origin)
 	}
 }
 
@@ -1126,7 +1134,7 @@ func TestReconcileTmux(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.id), func(t *testing.T) {
-			if got := m.GetSession(tt.id).GetStatus(); got != tt.wantStatus {
+			if got := m.GetSession(tt.id).ShownStatus(); got != tt.wantStatus {
 				t.Errorf("status = %v, want %v", got, tt.wantStatus)
 			}
 		})
@@ -1190,15 +1198,15 @@ func TestMarkVanished_RereadsTheRow(t *testing.T) {
 	}
 	// Another process resumes the session after this process decided the window is gone.
 	if _, err := otherProcess(t, m).Update("s", func(r *store.Record) error {
-		return beginResume(r, time.Now())
+		return beginResume(r, time.Now(), true)
 	}); err != nil {
 		t.Fatalf("beginResume: %v", err)
 	}
 	if err := markVanished(m.store, m.usage, "s"); err != nil {
 		t.Fatalf("markVanished: %v", err)
 	}
-	if got := mustGet(t, m.store, "s").Status; got != StatusIdle.ID() {
-		t.Errorf("status = %q, want idle (launch in progress)", got)
+	if got := mustGet(t, m.store, "s").Status; got != StatusStarting.ID() {
+		t.Errorf("status = %q, want starting (launch in progress)", got)
 	}
 }
 
@@ -1387,6 +1395,9 @@ func TestForkSession_RecordsForkedFrom(t *testing.T) {
 	fork, err := m.ForkSession(context.Background(), src.ID, "", nil)
 	if err != nil {
 		t.Fatalf("ForkSession: %v", err)
+	}
+	if r := mustGet(t, m.store, fork.ID); r.Status != StatusStarting.ID() || r.LaunchedAt == nil || r.LaunchingAt != nil {
+		t.Errorf("fork: status=%q launched=%v launching=%v, want starting with a launch time", r.Status, r.LaunchedAt, r.LaunchingAt)
 	}
 	if err := RecordSessionStart(m.store, src.ID, "ctx-2", SourceClear); err != nil {
 		t.Fatalf("RecordSessionStart: %v", err)
@@ -1627,7 +1638,7 @@ func TestWatchStore_ReloadsOnOtherProcessWrite(t *testing.T) {
 		t.Fatalf("RecordHookStatus: %v", err)
 	}
 	deadline := time.Now().Add(3 * time.Second)
-	for sess.GetStatus() != StatusRunning {
+	for sess.ShownStatus() != StatusRunning {
 		if time.Now().After(deadline) {
 			t.Fatal("WatchStore did not pick up the other process's write")
 		}
@@ -1663,10 +1674,10 @@ func TestLoadExisting_DeletedDirectory(t *testing.T) {
 	if got.FinishedAt == nil || !got.FinishedAt.Equal(finishedAt) {
 		t.Errorf("FinishedAt = %v, want the original %v", got.FinishedAt, finishedAt)
 	}
-	if s := m.GetSession("existing-dir").GetStatus(); s != StatusCompleted {
+	if s := m.GetSession("existing-dir").ShownStatus(); s != StatusCompleted {
 		t.Errorf("existing-dir status = %v, want Completed", s)
 	}
-	if s := m.GetSession("removed-ws").GetStatus(); s != StatusCompleted {
+	if s := m.GetSession("removed-ws").ShownStatus(); s != StatusCompleted {
 		t.Errorf("removed-ws status = %v, want Completed", s)
 	}
 }

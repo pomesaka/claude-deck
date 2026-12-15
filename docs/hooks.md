@@ -40,6 +40,8 @@ CLI のサブコマンドやフラグを変えたら、スキルも同時に直�
 | `session.measure`（`changed` に `rateLimits` があるとき） | `hook rate-limits <JSON>` | store ではなく `{DataDir}/rate-limits.json` に書く（下の節） |
 | `session.measure`（`changed` に `context` があるとき） | `hook context --tokens <N> --window <N>` | まだ応答の無い窓では `--tokens` が空（下の「文脈の量」） |
 
+`status` と `session-start` は、行が `starting` なら抜けさせる。`status` は知らせた活動に、`session-start` は `idle` にする（`leaveStarting`、[用語集の Status](00-glossary.md#status)）。`context` と `rate-limits` では抜けさせない。`session.measure` が信頼の確認の間に届くかを確かめていないためだ。起動の直後に信頼の確認などで止まっていると、`starting` のまま残り、30 秒を超えると `waiting_action` に見える。
+
 サブエージェントとして数えるのは `$.agent.list()` に出るエージェントだけ。バックグラウンドのシェルとモニターは数えないので、それだけが動いている間は `idle` になる。ワークフローのエージェントも一覧に出ない（Mods の型定義 `AgentLoop.agentId` の説明。動作は未確認）。
 
 終了は別経路で、プラグインは関与しない（[ウィンドウの終了検知](architecture.md#プロセス終了の検知)）。
@@ -67,7 +69,7 @@ CLI のサブコマンドやフラグを変えたら、スキルも同時に直�
 - compaction の回数はプラグインから送らない。`classic.SessionStart` の source が `compact` のとき、`session-start` の中で 1 足す。数える場所を状態の遷移の関数 1 か所にでき、プラグインの読み込み直しで数が失われない
 - source が `clear` と、新しいセッションの `startup` で回数を 0 に、`fork` で「分からない」（`null`）にする。`resume` では変えない。`clear` と `compact` では、トークン数を「測っていない」に戻す。古い使用率が残ると、空にした直後もヒントが出続ける
 - `hints` は保存せず、`list` のたびに状態と測った値から出す（`session.Hints`）
-- `hook` の書き込み（`status`、`session-start`、`context`）は、生きている行の `active_at` に時刻を入れる。`list` は、これを最後に動いた時刻に含めて `stale` を決める（`Snapshot.LastMoved`、`session.IsStale`）。`unsaved` のために jj を読むのは `list` だけで、ほかのセッションの作業コピーを書き換えない読み方にする（`jj.Runner.WorkspaceChanges`）
+- `hook` の書き込み（`status`、`session-start`、`context`）は、生きている行の `active_at` に時刻を入れる。`rate-limits` は行に触れない。`list` は、これと起動の時刻（`launched_at`）を最後に動いた時刻に含めて `stale` を決める（`Snapshot.LastMoved`、`session.IsStale`）。`unsaved` のために jj を読むのは `list` だけで、ほかのセッションの作業コピーを書き換えない読み方にする（`jj.Runner.WorkspaceChanges`）
 
 ## レート制限
 

@@ -50,7 +50,7 @@ User 'n' キー / claude-deck new
        ManagerConfig.TrustWorkspaceFunc(path)   // trust ダイアログを出さない。Claude では cmd が claudecode.EnsureTrusted を渡し、Codex では nil
        サブプロジェクト対応: workingDir の相対パスをワークスペース内に対応付け
     3. startNewSession:
-       a. store.Insert(row)            // launching_at（起動中の印）を付けて先に行を作る
+       a. store.Insert(row)            // Starting、launched_at（起動の時刻）、launching_at（起動中の印）を付けて先に行を作る
        b. tmux ウィンドウで claude を起動
           claude --name <name> --plugin-dir {DataDir}/plugin ...; claude-deck hook exited --session <ID>
           環境変数: CLAUDE_DECK_SESSION_ID, CLAUDE_DECK_DATA_DIR, CLAUDE_DECK_BIN
@@ -100,7 +100,7 @@ claude を起動した tmux ウィンドウのコマンドは `<claude ...>; <cl
 User 'r' キー or Enter / Manager.ResumeSession(ctx, sessionID)
     1. backend.IsActive チェック (二重起動防止)
     2. adoptExternal: 外部セッションなら終了済みの deck セッションとして store に入れる
-    3. store.Update(beginResume): 終了済みの行だけ Idle に戻す。PID=0 にする
+    3. store.Update(beginResume): 終了済みの行だけ Starting（Codex は Idle）にし、launched_at を書く。PID=0 にする
        別プロセスが同時に再開しても、片方は「終了済みでない」で失敗する
     4. ワークスペースがなければ再作成（Kill 時に保存した revision から）
        失敗したら起動せず、行を Error にする
@@ -110,7 +110,7 @@ User 'r' キー or Enter / Manager.ResumeSession(ctx, sessionID)
 
 ### 起動し直し（restart）
 
-`claude-deck restart`（`Manager.Restart`）は、再開する会話にメッセージがあるかを先に確かめてから、close と同じ排他でプロセスを止め（ワークスペースは消さない）、上の再開フローを続けて流す。自分のセッションに打つと、打った CLI はそのウィンドウの中で動いていて、止めるとウィンドウごと落ちる。そこで `restart --after-turn` を `setsid` で端末から切り離して起動し、すぐ返る。切り離したプロセスは store の Status を読み、ターンが終わる（`idle` か `waiting_action`）のを待ってから、入力欄を見直して起動し直す。結果は `{DataDir}/restart.log` に書く。
+`claude-deck restart`（`Manager.Restart`）は、再開する会話にメッセージがあるかを先に確かめてから、close と同じ排他でプロセスを止め（ワークスペースは消さない）、上の再開フローを続けて流す。自分のセッションに打つと、打った CLI はそのウィンドウの中で動いていて、止めるとウィンドウごと落ちる。そこで `restart --after-turn` を `setsid` で端末から切り離して起動し、すぐ返る。切り離したプロセスは store の行を見せる値（`Session.Snapshot`。長引いた起動は `waiting_action`）で読み、ターンが終わる（`idle` か `waiting_action`）のを待ってから、入力欄を見直して起動し直す。結果は `{DataDir}/restart.log` に書く。
 
 ## TUI アーキテクチャ
 

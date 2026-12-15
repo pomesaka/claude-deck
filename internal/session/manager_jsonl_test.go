@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/pomesaka/claude-deck/internal/agentruntime"
 	"github.com/pomesaka/claude-deck/internal/ratelimits"
@@ -39,7 +40,7 @@ func TestApplyRuntimeActivityFromJSONL_Codex(t *testing.T) {
 	if got := mustGet(t, m.store, id).Status; got != StatusRunning.ID() {
 		t.Fatalf("store status = %q, want %q", got, StatusRunning.ID())
 	}
-	if got := sess.GetStatus(); got != StatusRunning {
+	if got := sess.ShownStatus(); got != StatusRunning {
 		t.Fatalf("Status = %v, want %v", got, StatusRunning)
 	}
 	if got := sess.Snapshot().CurrentTool; got != "exec_command" {
@@ -61,6 +62,23 @@ func TestApplyRuntimeActivityFromJSONL_Codex(t *testing.T) {
 	}
 }
 
+// Claude Code's launch is ended by its hooks only: a transcript write, even
+// one after the launch, leaves the row Starting.
+func TestHandleFileWrite_ClaudeStaysStarting(t *testing.T) {
+	m, _ := newTestManager(t)
+	launched := time.Now().Add(-time.Second)
+	if err := m.store.Insert(store.Record{ID: "s", Status: StatusStarting.ID(), LaunchedAt: &launched, SessionChain: []string{"c1"}, Isolation: store.IsolationDirect}); err != nil {
+		t.Fatal(err)
+	}
+	m.Reload()
+
+	m.handleFileWrite(usage.FileEvent{SessionID: "c1", Path: filepath.Join(t.TempDir(), "c1.jsonl"), ModTime: time.Now()})
+
+	if got := mustGet(t, m.store, "s").Status; got != StatusStarting.ID() {
+		t.Errorf("store status = %q, want starting", got)
+	}
+}
+
 func newCodexTestManager(t *testing.T, transcriptDir string) *Manager {
 	t.Helper()
 	m, _ := newTestManager(t)
@@ -75,6 +93,10 @@ func TestDiscoverExternalSessionsAdoptsRuntimeIDForManagedCodexWorkspace(t *test
 
 	m := newCodexTestManager(t, baseDir)
 	sess := createPlainSession(t, m)
+	// Codex reports no launch, so its row does not wait in Starting.
+	if got := mustGet(t, m.store, sess.ID).Status; got != StatusIdle.ID() {
+		t.Fatalf("store status after create = %q, want idle", got)
+	}
 	writeSessionCodexJSONL(t, baseDir, sessionID, sess.Snapshot().WorkDir())
 
 	added, _ := m.DiscoverExternalSessions()

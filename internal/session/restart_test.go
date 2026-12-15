@@ -25,6 +25,7 @@ func TestCheckRestart(t *testing.T) {
 		{"subagent_running", "t", StatusSubagentRunning, false, empty, ErrSendBusy, RestartNow},
 		{"waiting_approval", "t", StatusWaitingApproval, false, empty, ErrSendBusy, RestartNow},
 		{"waiting_answer", "t", StatusWaitingAnswer, false, empty, ErrSendBusy, RestartNow},
+		{"starting", "t", StatusStarting, false, empty, ErrSendBusy, RestartNow},
 		{"unknown has no known process", "t", StatusUnknown, false, empty, ErrSendNoProcess, RestartNow},
 		{"completed has no process", "t", StatusCompleted, false, empty, ErrSendNoProcess, RestartNow},
 		{"error has no process", "t", StatusError, false, empty, ErrSendNoProcess, RestartNow},

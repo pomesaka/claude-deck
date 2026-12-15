@@ -81,6 +81,7 @@ Each session has a colored dot for its status, and the header counts the session
 
 | Dot | Status |
 |---|---|
+| faint | Starting — Claude Code was launched and has not reported yet. Past 30 seconds it is shown orange, as waiting for you: a folder trust prompt may be up, or its hooks may not arrive |
 | green | Running |
 | blue | Subagents running in the background after the turn ended |
 | grey | Idle — finished its turn, waiting for your next prompt |
@@ -173,7 +174,7 @@ The `name` a session gets is also its Claude Code session name, so sessions can 
 }
 ```
 
-`status` is one of `running`, `idle`, `subagent_running`, `waiting_approval`, `waiting_answer`, `waiting_action`, `completed` and `error`. `waiting_action` means the session ended its turn asking you to run a `!` command (a line starting with `! ` in its last message), or stopped on an API error (a network outage, say) and resumes when you send anything; `status_reason` says which. There is no wait command; poll `list`.
+`status` is one of `starting`, `running`, `idle`, `subagent_running`, `waiting_approval`, `waiting_answer`, `waiting_action`, `completed` and `error`. `waiting_action` means the session ended its turn asking you to run a `!` command (a line starting with `! ` in its last message), or stopped on an API error (a network outage, say) and resumes when you send anything, or that a launch has heard nothing for 30 seconds (a folder trust prompt, say, or a launch whose hooks never arrive). `status_reason` says what to do and `wait_kind` (`command`, `api_error` or `launch`) says which. `starting` lasts from launching Claude Code until its first hook; a Codex session starts `idle`. There is no wait command; poll `list`.
 
 `context` is the context window's fill as Claude Code last measured it, and `compactions` how many times the current conversation was compacted (`/clear` starts it again from 0); either is `null` until measured. `hints` lists next steps derived from these each time you list: `context_full` (the context is at least half full, or was compacted: run `claude-deck clear` at a good stopping point), `api_error` (an API error stopped it: send anything to resume), `stale` (it has not moved for two days: close it if it is not needed) and, after `stale`, `unsaved` (its workspace has uncommitted files or commits not pushed: decide before closing). `send` and `clear` refuse, with a non-zero exit, a session that is working, waiting on a dialog, or has text typed into its prompt, and never type into the session they run in. The text must be one line. `broadcast` takes the filters of `list` (`--alias`, `--repo`, `--only`, all of which must hold), so the same `list` shows where it will go, and refuses an `--only` name that matches no live session or more than one; it prints `{id, name, sent, skipped_reason, dry_run}` for each live session that passes, and fails only when none does.
 
@@ -181,7 +182,7 @@ Claude Code records a text that claude-deck typed (the `--prompt` of `new` and `
 
 `--prompt` (on `new` and `fork`) gives the session its first task; it stays an interactive session you can talk to afterwards. Without it, the session starts waiting for one.
 
-`new` and `fork` return as soon as the session's tmux window opens, before Claude Code has started on the task, and its `status` is already `idle`. To wait for the task to finish, wait for `running` first, then for `idle` (its turn ended). No command returns the session's last reply; it is in the Claude Code transcript, `~/.claude/projects/*/<claude_session_id>.jsonl`. To keep sessions from stopping for approvals, set [`permission_mode`](docs/configuration.md).
+`new` and `fork` return as soon as the session's tmux window opens, before Claude Code has started on the task, and its `status` is `starting` (`idle` for Codex). Once Claude Code has started, it turns `idle`, even with `--prompt`, and then `running` while it works on the task. To wait for the task to finish, wait for `running` first, then for `idle` (its turn ended); waiting for `idle` alone reads the `idle` before the task as the end. No command returns the session's last reply; it is in the Claude Code transcript, `~/.claude/projects/*/<claude_session_id>.jsonl`. To keep sessions from stopping for approvals, set [`permission_mode`](docs/configuration.md).
 
 </details>
 
